@@ -1,13 +1,8 @@
 import json
 import math
 import re
-import unicodedata
 
-
-def normalize(value):
-    return " ".join(
-        unicodedata.normalize("NFKC", str(value)).casefold().strip().split()
-    )
+from cove.data import normalize
 
 
 def parse_answer(row):

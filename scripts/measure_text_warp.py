@@ -73,7 +73,6 @@ def measure(args):
             raise ValueError("Need spatially aligned RGB clips")
         h, w = previous.shape[:2]
         x0, y0, x1, y1 = mask_box(args.mask, (h, w), fps, frames)
-        # Flow stays in source coordinates. Evaluate only the fixed union bounding box.
         eligible = np.zeros((1, h, w), dtype=bool)
         eligible[:, y0:y1, x0:x1] = True
 

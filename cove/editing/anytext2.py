@@ -617,8 +617,6 @@ def load_session(
         model_load_seconds=model_load_seconds,
     )
 
-    # Repair two optional font-mimic edge cases in the released wrapper without
-    # altering vendor files or weights. The sink is reset for each inference.
     embedding_manager = model.model.embedding_manager
     original_encode_text = embedding_manager.encode_text
 
@@ -738,7 +736,6 @@ def edit_anchor(
     )
     style = infer_source_style(original_crop_rgb, phrase_bbox, mask_bbox)
     if str(plan.get("dataset", "")) == "ViTeX-Dataset":
-        # A neighboring word can fall inside the box but outside the ViTeX mask.
         style["glyph_mask"] = cv2.bitwise_and(style["glyph_mask"], position_mask)
         style["source_region_mask"] = position_mask.copy()
     source_words = anchor_plan.get("matched_words")

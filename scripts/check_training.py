@@ -12,7 +12,6 @@ from cove.evaluation.paper_tables import scored_rows
 from cove.models.checkpoints import download
 
 
-# Stable suffixes across release and native Transformers checkpoint key prefixes.
 FULL_WEIGHTS = {
     "qwen": (
         "layers.0.linear_attn.in_proj_qkv",
@@ -83,7 +82,6 @@ def audit(root, run, pairs):
                 raise ValueError(
                     f"Saved adapter tensors disagree with trainable parameters in {run}"
                 )
-            # LoRA B starts at zero in the configured PEFT initializer.
             changes["adapter"] = (
                 weights.get_tensor(key).flatten()[:65536].float().abs().max().item()
             )

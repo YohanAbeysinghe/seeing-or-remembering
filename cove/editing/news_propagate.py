@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Warp the edited patch along the OCR track and render at the OCR sampling rate."""
+"""Warp the edited patch along the OCR track and retain source video timing."""
 
 from __future__ import annotations
 
@@ -12,12 +12,15 @@ import shutil
 import subprocess
 import time
 import uuid
+from bisect import bisect_left
 from pathlib import Path
 from typing import Any, Sequence
 
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw
+
+from cove.video import render_native
 
 
 LOGGER = logging.getLogger("propagate_newsvideoqa_edit")
@@ -26,8 +29,7 @@ LOGGER = logging.getLogger("propagate_newsvideoqa_edit")
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Warp one AnyText2 anchor edit onto OCR-sampled frames and encode "
-            "a low-frame-rate silent MP4."
+            "Warp one AnyText2 anchor along an OCR track at source video timing."
         )
     )
     parser.add_argument("--prepared-dir", required=True, type=Path)
@@ -43,22 +45,19 @@ def parse_args() -> argparse.Namespace:
         "--ffmpeg",
         type=Path,
         default=None,
-        help="Path to ffmpeg. If omitted, ffmpeg must be available on PATH.",
+        help="FFmpeg for sampled output. Defaults to PATH, then imageio-ffmpeg.",
     )
     parser.add_argument(
         "--ffprobe",
         type=Path,
         default=None,
-        help="Optional ffprobe path; defaults to the executable beside ffmpeg.",
+        help="Optional ffprobe path. Defaults to the executable beside ffmpeg or on PATH.",
     )
     parser.add_argument(
         "--output-fps",
         type=float,
         default=None,
-        help=(
-            "Encoded FPS. By default use the OCR rate, preserving source timing. "
-            "Lower values make the video play too slowly."
-        ),
+        help="Encode only the OCR-sampled frames at the specified FPS.",
     )
     parser.add_argument(
         "--edge-feather-pixels",
@@ -215,6 +214,37 @@ def composite_patch(
     return result
 
 
+def render_full_track(source, video, frames, patch, feather):
+    times = [record["timestamp_seconds"] for record in frames]
+    boxes = [
+        np.asarray(record["destination_patch_bbox_pixels"])
+        if record["status"] == "edited" else None
+        for record in frames
+    ]
+    if any(b <= a for a, b in zip(times, times[1:])):
+        raise ValueError("OCR track timestamps must strictly increase")
+    total, edited = 0, 0
+
+    def transfer(frame, time):
+        nonlocal total, edited
+        total += 1
+        index = bisect_left(times, time - 1e-7)
+        if index < len(times) and abs(times[index] - time) <= 1e-7:
+            box = boxes[index]
+        elif 0 < index < len(times) and boxes[index - 1] is not None and boxes[index] is not None:
+            alpha = (time - times[index - 1]) / (times[index] - times[index - 1])
+            box = np.rint(boxes[index - 1] * (1 - alpha) + boxes[index] * alpha).astype(int)
+        else:
+            box = None
+        if box is None:
+            return frame
+        edited += 1
+        return composite_patch(frame, patch, tuple(box), feather)
+
+    render_native(source, video, transfer)
+    return total, edited
+
+
 def make_contact_sheet(
     frames: Sequence[tuple[np.ndarray, dict[str, Any]]], columns: int = 4
 ) -> Image.Image:
@@ -337,7 +367,8 @@ def run(args: argparse.Namespace) -> tuple[Path, dict[str, Any]]:
     ocr_fps = ocr_sampling.get("effective_rate_hz")
     if ocr_fps is None or float(ocr_fps) <= 0:
         raise ValueError("Prepared plan does not contain a positive OCR sampling rate")
-    output_fps = args.output_fps if args.output_fps is not None else float(ocr_fps)
+    sampled_output = args.output_fps is not None
+    output_fps = args.output_fps if sampled_output else source_fps
     source_patch_box = expand_bbox(
         anchor_mask_box, args.edge_feather_pixels, width, height
     )
@@ -346,14 +377,23 @@ def run(args: argparse.Namespace) -> tuple[Path, dict[str, Any]]:
     if anchor_patch.size == 0:
         raise ValueError("Anchor edit patch is empty")
 
-    ffmpeg = resolve_executable(args.ffmpeg, "ffmpeg")
+    ffmpeg = None
+    if sampled_output:
+        if args.ffmpeg or shutil.which("ffmpeg"):
+            ffmpeg = resolve_executable(args.ffmpeg, "ffmpeg")
+        else:
+            import imageio_ffmpeg
+
+            ffmpeg = Path(imageio_ffmpeg.get_ffmpeg_exe())
     if args.ffprobe is not None:
         ffprobe = resolve_executable(args.ffprobe, "ffprobe")
-    else:
+    elif ffmpeg:
         sibling_ffprobe = ffmpeg.with_name("ffprobe")
         ffprobe = (
             sibling_ffprobe if sibling_ffprobe.is_file() else shutil.which("ffprobe")
         )
+    else:
+        ffprobe = shutil.which("ffprobe")
 
     output_dir.parent.mkdir(parents=True, exist_ok=True)
     staging_dir = output_dir.parent / f".{output_dir.name}.staging-{uuid.uuid4().hex}"
@@ -499,42 +539,46 @@ def run(args: argparse.Namespace) -> tuple[Path, dict[str, Any]]:
                 f"{len(fatal_failures)} source frames could not be retained"
             )
 
-        video_path = staging_dir / "edited_ocr_rate.mp4"
-        ffmpeg_command = [
-            str(ffmpeg),
-            "-hide_banner",
-            "-loglevel",
-            "warning",
-            "-framerate",
-            f"{output_fps:.12g}",
-            "-i",
-            str(frames_dir / "frame_%05d.png"),
-            "-an",
-            "-c:v",
-            "libx264",
-            "-preset",
-            args.preset,
-            "-crf",
-            str(args.crf),
-            "-pix_fmt",
-            "yuv420p",
-            "-movflags",
-            "+faststart",
-            str(video_path),
-        ]
-        encoded = subprocess.run(
-            ffmpeg_command, capture_output=True, text=True, check=False
-        )
-        (staging_dir / "ffmpeg.log").write_text(
-            encoded.stdout + encoded.stderr, encoding="utf-8"
-        )
-        if encoded.returncode != 0 or not video_path.is_file():
-            raise ValueError(
-                f"ffmpeg failed with code {encoded.returncode}: {encoded.stderr.strip()}"
+        video_path = staging_dir / ("edited_ocr_rate.mp4" if sampled_output else "edited.mp4")
+        ffmpeg_command = None
+        if sampled_output:
+            ffmpeg_command = [
+                str(ffmpeg),
+                "-hide_banner",
+                "-loglevel",
+                "warning",
+                "-framerate",
+                f"{output_fps:.12g}",
+                "-i",
+                str(frames_dir / "frame_%05d.png"),
+                "-an",
+                "-c:v",
+                "libx264",
+                "-preset",
+                args.preset,
+                "-crf",
+                str(args.crf),
+                "-pix_fmt",
+                "yuv420p",
+                "-movflags",
+                "+faststart",
+                str(video_path),
+            ]
+            encoded = subprocess.run(
+                ffmpeg_command, capture_output=True, text=True, check=False
+            )
+            (staging_dir / "ffmpeg.log").write_text(encoded.stdout + encoded.stderr, encoding="utf-8")
+            if encoded.returncode != 0 or not video_path.is_file():
+                raise ValueError(f"ffmpeg failed with code {encoded.returncode}: {encoded.stderr.strip()}")
+            frame_count = len(frame_records)
+            edited_count = sum(record["status"] == "edited" for record in frame_records)
+        else:
+            frame_count, edited_count = render_full_track(
+                Path(video_info["path"]), video_path, frame_records, anchor_patch, args.edge_feather_pixels
             )
         probe = probe_video(ffprobe, video_path)
         if isinstance(probe.get("format"), dict):
-            probe["format"]["filename"] = "edited_ocr_rate.mp4"
+            probe["format"]["filename"] = video_path.name
         make_contact_sheet(contact_frames).save(
             staging_dir / "propagation_contact_sheet.png"
         )
@@ -563,7 +607,7 @@ def run(args: argparse.Namespace) -> tuple[Path, dict[str, Any]]:
 
         manifest = {
             "schema_version": 1,
-            "stage": "OCR-guided propagation and low-FPS video assembly",
+            "stage": "OCR-guided video propagation",
             "video_id": video_id,
             "answer": plan["annotation"]["answer"],
             "target": plan["annotation"]["target"],
@@ -575,20 +619,13 @@ def run(args: argparse.Namespace) -> tuple[Path, dict[str, Any]]:
                 "resize the one edited anchor patch to each OCR phrase box, then "
                 "blend only its padded rectangle"
             ),
-            "frame_policy": (
-                "all OCR-sampled source frames; unmatched or unsafe edit frames "
-                "pass through unchanged"
-            ),
+            "frame_policy": "OCR samples only" if sampled_output else "all source frames with interpolation between matched OCR samples",
             "source_video_fps": source_fps,
             "ocr_sampling_fps": float(ocr_fps),
             "output_fps": output_fps,
-            "output_frame_count": len(frame_records),
-            "edited_frame_count": sum(
-                record["status"] == "edited" for record in frame_records
-            ),
-            "unchanged_frame_count": sum(
-                record["status"] != "edited" for record in frame_records
-            ),
+            "output_frame_count": frame_count,
+            "edited_frame_count": edited_count,
+            "unchanged_frame_count": frame_count - edited_count,
             "unmatched_passthrough_count": sum(
                 record["status"] == "unchanged_no_grounded_text"
                 for record in frame_records
@@ -599,15 +636,15 @@ def run(args: argparse.Namespace) -> tuple[Path, dict[str, Any]]:
             "propagated_frames_retained": not args.discard_frames,
             "first_source_timestamp_seconds": frame_records[0]["timestamp_seconds"],
             "last_source_timestamp_seconds": frame_records[-1]["timestamp_seconds"],
-            "nominal_output_duration_seconds": len(frame_records) / output_fps,
+            "nominal_output_duration_seconds": frame_count / output_fps,
             "audio_policy": "omitted",
-            "intermediate_source_frames_used": False,
+            "intermediate_source_frames_used": not sampled_output,
             "edge_feather_pixels": args.edge_feather_pixels,
             "source_patch_bbox_pixels": list(source_patch_box),
             "failed_frame_count": len(failures),
             "fatal_frame_count": len(fatal_failures),
             "ffmpeg_command": ffmpeg_command,
-            "encoded_video": "edited_ocr_rate.mp4",
+            "encoded_video": video_path.name,
             "encoded_video_probe": probe,
             "runtime_seconds": time.monotonic() - started,
         }
@@ -648,7 +685,7 @@ def main() -> int:
     configure_logging(args.log_level)
     try:
         output_dir, manifest = run(args)
-    except (OSError, ValueError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:
         LOGGER.error("%s", exc)
         return 2
     LOGGER.info("Propagated video artifacts written to %s", output_dir)

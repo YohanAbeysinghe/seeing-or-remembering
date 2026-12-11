@@ -16,13 +16,11 @@ def prepare(processor, family, example, settings, supervise=False):
             "do_sample_frames": False,
         }
         if family == "qwen":
-            # Qwen's video processor interprets these bounds across the temporal patch grid.
             kwargs["size"] = {
                 "shortest_edge": 4096,
                 "longest_edge": settings["pixels"] * len(frames),
             }
         if family in ("internvl", "molmo"):
-            # Both processors resize onto a square vision grid. Preserve the source aspect ratio.
             import numpy as np
 
             _, h, w, _ = frames.shape
@@ -47,7 +45,6 @@ def prepare(processor, family, example, settings, supervise=False):
     inputs = processor(text=[text], return_tensors="pt", **kwargs)
     inputs.pop("video_metadata", None)
     if supervise:
-        # Append the answer after the exact inference prefix. Prompt and visual tokens never carry loss.
         tokenizer = processor.tokenizer
         ids = tokenizer.encode(example["target"], add_special_tokens=False)
         ids.append(tokenizer.eos_token_id)
@@ -56,8 +53,6 @@ def prepare(processor, family, example, settings, supervise=False):
         inputs["input_ids"] = torch.cat([prefix, suffix], dim=1)
         inputs["labels"] = torch.cat([torch.full_like(prefix, -100), suffix], dim=1)
         if settings["name"] == "paper":
-            # The last prompt token predicts the first answer token. The pinned models
-            # can omit vocabulary logits at all earlier, unsupervised positions.
             keep = suffix.shape[1] + 1
             inputs["logits_to_keep"] = keep
             inputs["labels"] = inputs["labels"][:, -keep:].contiguous()

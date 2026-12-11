@@ -5,7 +5,9 @@
   <a href="docs/reproduction.md">Reproduction guide</a>
 </p>
 
-Does a model follow the video or repeat an answer it saw in training? We train on original clips and their question–answer pairs, then evaluate the same questions on original and edited clips.
+## Abstract
+
+A video-language model can achieve higher accuracy on benchmark questions previously seen during fine-tuning while becoming less accurate when the visual evidence needed to answer them changes. We study this behavior through controlled benchmark exposure and counterfactual video editing. We introduce CoVE (Counterfactual Video Editing), a set of workflows for modifying answer-critical objects, appearance, and scene text while aiming to preserve unrelated content. We evaluate models before and after fine-tuning on the original video–question–answer examples, using both the originals and edited counterparts. Across six configurations of Qwen3.5, Molmo2, and InternVL3.5, exposure improves performance on original examples but often reduces it on edited counterparts. After ten epochs of exposure, Qwen3.5-9B’s accuracy increases by 29.1 percentage points on original scene-text examples but decreases by 15.5 percentage points on edited counterparts. For Qwen3.5-9B and Qwen3.5-27B, exposure to evaluation questions and answers without the corresponding videos itself reduces edited accuracy by 13.4 and 12.9 percentage points, respectively. These findings show that better benchmark scores do not necessarily mean better understanding of the video.
 
 ![The same speaker wears a grey sweater in the original video and a blue sweater in the edited video. The model’s answers are shown before and after fine-tuning.](docs/figures/sweater-recoloring.png)
 
@@ -18,11 +20,11 @@ Does a model follow the video or repeat an answer it saw in training? We train o
 For Qwen or InternVL, run these commands from the repository root in a Python 3.11 environment with CUDA-compatible PyTorch.
 
 ```bash
-python -m pip install -e '.[train,test]'
+python -m pip install -e '.[train,editing,test]'
 export COVE_ROOT="${COVE_ROOT:-$HOME/cove-assets}"
 ```
 
-For Molmo2, use `python -m pip install -e '.[molmo,test]'` in a separate environment. For CPU-only compositing and scoring, use `python -m pip install -e .`. Under `$COVE_ROOT`, clips go in `data/`, weights in `models/`, and outputs in `runs/`.
+For Molmo2, use `python -m pip install -e '.[molmo,editing,test]'` in a separate environment. For CPU-only compositing and scoring, use `python -m pip install -e '.[editing]'`. Under `$COVE_ROOT`, clips go in `data/`, weights in `models/`, and outputs in `runs/`.
 
 ### Build the edited clip
 

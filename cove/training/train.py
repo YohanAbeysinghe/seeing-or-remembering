@@ -3,10 +3,10 @@ import json
 from contextlib import ExitStack
 from pathlib import Path
 
-from cove.data import asset_root, config, file_hash, load_pairs, records
+from cove.data import asset_root, config, file_hash, load_pairs
 from cove.models.checkpoints import attention_projections, download, load_model
 from cove.models.inputs import prepare
-from cove.training.exposure import training_examples
+from cove.training.exposure import exposure_data, training_examples
 
 
 def train(args):
@@ -38,17 +38,18 @@ def train(args):
         raise ValueError("Supply one task cohort per training run (Supplement B.3)")
     if args.condition != "video_eval_qa" and spec["family"] != "qwen":
         raise ValueError("Exposure ablations use the two Qwen sizes")
+    if args.protocol == "paper" and args.condition != "video_eval_qa" and len({r["dataset"] for r in rows}) != 1:
+        raise ValueError("Exposure ablations train separately for each task–dataset pair")
     if args.method == "full" and args.model not in {
         "qwen3.5-9b",
         "internvl3.5-8b",
         "molmo2-8b",
     }:
         raise ValueError("The full tuning comparison covers the three smaller releases")
-    pool = records(args.alternatives) if args.alternatives else []
-    alt = {r["id"]: r for r in pool}
-    if len(alt) != len(pool):
-        raise ValueError("Duplicate alternative QA mapping")
-    examples = training_examples(rows, root, args.condition, alt)
+    pool, alternatives, evaluation = exposure_data(
+        args, rows, require_full_cohort=args.protocol == "paper"
+    )
+    examples = training_examples(rows, root, args.condition, alternatives, evaluation)
     run = root / "runs" / args.run
     if not args.run or Path(args.run).name != args.run or args.run in (".", ".."):
         raise ValueError("Use a single run name")
@@ -72,6 +73,8 @@ def train(args):
     }
     if args.shard_model:
         signature["model_parallel_gpus"] = torch.cuda.device_count()
+    if evaluation is not None:
+        signature["evaluation_cohort_sha256"] = file_hash(Path(args.evaluation_cohort))
     if args.weights_only:
         signature["weights_only"] = True
     with ExitStack() as stack:

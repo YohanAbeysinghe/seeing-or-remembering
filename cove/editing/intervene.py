@@ -5,7 +5,7 @@ from pathlib import Path
 from cove.controls.pad_video import pad
 from cove.controls.reorder_segments import reorder
 from cove.controls.rotate_options import rotations
-from cove.data import asset_root
+from cove.data import asset_root, validate_pair
 from cove.editing.layers import render_layers
 from cove.editing.replace_text import transfer_anchor
 from cove.video import decode, encode
@@ -32,9 +32,13 @@ def edit(args):
         if task == "rotate_options":
             view["clip"] = row["original"]["clip"]
             view["answer"] = row["original"]["answer"]
+            options = row["original"].get("options", row.get("options"))
+            if not options:
+                raise ValueError("Rotation needs source answer options")
+            view["options"] = options
             settings["positions"] = [
                 opts.index(answer)
-                for _, opts, answer in rotations(row["options"], view["answer"])
+                for _, opts, answer in rotations(options, view["answer"])
             ]
         else:
             view["clip"] = str((output / "edited.mp4").relative_to(data))
@@ -42,8 +46,12 @@ def edit(args):
                 if settings.get("generate"):
                     from cove.editing.generate import generate_layers
 
+                    layer_settings = dict(settings)
+                    for key in ("tracking_masks", "edited_reference"):
+                        if layer_settings.get(key):
+                            layer_settings[key] = data / layer_settings[key]
                     background, foreground, edited = generate_layers(
-                        original, stage, row
+                        original, stage, {**row, "edit": layer_settings}
                     )
                     row["original"]["clip"] = str(
                         (output / "sequence/input_video.mp4").relative_to(data)
@@ -62,6 +70,8 @@ def edit(args):
 
                     settings, passed = generate_text(original, data, stage, row)
                     row["edit"]["anchor_passed"] = passed
+                    if not passed:
+                        row["cohort"] = "raw"
                 frames, fps = transfer_anchor(original, data, settings)
             else:
                 frames, fps = decode(original)
@@ -83,9 +93,10 @@ def edit(args):
                     )
                 else:
                     raise ValueError(f"Unsupported intervention {task}")
-            if "answer" not in view:
-                raise ValueError("Semantic edits require an annotated edited answer")
+            validate_pair(row)
             encode(stage / "edited.mp4", frames, fps)
+        if task == "rotate_options":
+            validate_pair(row)
         (stage / "pairs.jsonl").write_text(json.dumps(row) + "\n")
         stage.rename(output)
     print(output / "pairs.jsonl")

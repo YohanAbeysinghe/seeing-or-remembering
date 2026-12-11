@@ -65,6 +65,7 @@ def main():
                 default="video_eval_qa",
             )
             sub.add_argument("--alternatives")
+            sub.add_argument("--evaluation-cohort", help="Complete evaluation QA manifest for video-only exposure")
             sub.add_argument("--method", choices=["lora", "full"], default="lora")
             sub.add_argument("--resume", action="store_true")
         if name == "train":
@@ -96,8 +97,13 @@ def main():
     table.add_argument(
         "--cohort", help="Paired JSONL manifest for completeness checking"
     )
+    table.add_argument("--text-ocr", help="JSONL of sampled-frame text OCR readings for Table 10")
+    ratings = commands.add_parser("ratings", help="Summarize the Table 9 paired edit ratings")
+    ratings.add_argument("csv", type=Path)
+    ratings.add_argument("--cohort", help="Paired JSONL manifest to verify rated IDs")
     quality = commands.add_parser("quality")
     quality.add_argument("manifest")
+    quality.add_argument("--paper", action="store_true", help="Require all Table 4 editor groups and raw cohorts")
     args = parser.parse_args()
     if args.command == "prepare":
         from cove.cohorts import prepare_cohort
@@ -136,6 +142,10 @@ def main():
         from cove.evaluation.edit_quality import quality
 
         quality(args)
+    elif args.command == "ratings":
+        from cove.evaluation.ratings import ratings
+
+        ratings(args)
 
 
 if __name__ == "__main__":

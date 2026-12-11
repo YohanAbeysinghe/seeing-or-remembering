@@ -2,8 +2,9 @@ import json
 from collections import Counter, defaultdict
 from statistics import mean
 
-from cove.data import records
-from cove.evaluation.score import is_correct, normalize
+from cove.data import normalize, records
+from cove.evaluation.edit_quality import normalize_ocr
+from cove.evaluation.score import is_correct
 
 COHORTS = {
     ("replace_text", "ViTeX-Bench"): 157,
@@ -155,6 +156,15 @@ def summarize(rows, cohort=None):
 
 def tables(args):
     cohort = {r["id"]: r for r in records(args.cohort)} if args.cohort else None
+    ocr = {}
+    if getattr(args, "text_ocr", None):
+        for record in records(args.text_ocr):
+            if record["id"] in ocr or not isinstance(record["edited_ocr"], str):
+                raise ValueError("Table 10 needs one OCR reading per paired ID")
+            reading = normalize_ocr(record["edited_ocr"])
+            if not reading:
+                raise ValueError("Omit pairs without an OCR reading from the Table 10 manifest")
+            ocr[record["id"]] = reading
     groups = defaultdict(list)
     for file in args.predictions:
         for row in records(file):
@@ -238,6 +248,30 @@ def tables(args):
             counts["post_other_errors"] = (
                 counts["post_errors"] - counts["post_repetitions"]
             )
+            by_task = defaultdict(list)
+            for i in ids:
+                by_task[new[i][0]["task"]].append(i)
+            summary["edited"]["repetition_change_by_task_pp"] = {
+                task: 100 * mean(int(new[i][2]) - int(old[i][2]) for i in task_ids)
+                for task, task_ids in sorted(by_task.items())
+            }
+            if ocr and key[0] in {"qwen3.5-9b", "qwen3.5-27b"} and key[3:] == ("lora", "video_eval_qa", 10):
+                text_ids = {i for i in ids if new[i][0]["task"] == "replace_text"}
+                if text_ids and ocr.keys() - text_ids:
+                    raise ValueError("Table 10 OCR IDs differ from the scored text cohort")
+                by_ocr = defaultdict(list)
+                for i in sorted(text_ids & ocr.keys()):
+                    row = new[i][0]
+                    by_ocr[row["dataset"], ocr[i] == normalize_ocr(str(row["expected"]))].append(i)
+                summary["table10"] = [
+                    {
+                        "dataset": dataset, "exact_ocr_match": exact, "n": len(items),
+                        "release_correct": sum(old[i][1] for i in items),
+                        "epoch10_correct": sum(new[i][1] for i in items),
+                        "change_pp": 100 * mean(int(new[i][1]) - int(old[i][1]) for i in items),
+                    }
+                    for (dataset, exact), items in sorted(by_ocr.items())
+                ]
         result.append(
             dict(
                 zip(
@@ -292,7 +326,6 @@ def tables(args):
             raise ValueError(
                 "Matched-accuracy comparison requires identical semantic cohorts"
             )
-        # Select on original accuracy alone. The paper compares LoRA E10 to the closest full epoch.
         closest = min(
             full,
             key=lambda r: (

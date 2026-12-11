@@ -60,3 +60,30 @@ def test_match_uses_original_and_repetition_uses_separate_denominators(
         baseline_both_correct_post_errors=7,
         repetitions_among_these=7,
     )
+
+
+def test_readable_text_comparison_uses_edited_qa_answer(tmp_path, capsys):
+    base = {
+        "id": "text/1", "task": "replace_text", "dataset": "ViTeX-Bench",
+        "model": "qwen3.5-9b", "revision": "sha", "protocol": "paper",
+        "original_answer": "12", "rotation": 0, "options": None,
+    }
+    predictions = []
+    for epoch, method, condition in ((0, "release", "release"), (10, "lora", "video_eval_qa")):
+        for side, answer in (("original", "12"), ("edited", "05")):
+            response = "12" if epoch == 10 else answer
+            predictions.append(dict(
+                base, epoch=epoch, method=method, condition=condition,
+                version=side, expected=answer, raw=response,
+            ))
+    path = tmp_path / "predictions.jsonl"
+    path.write_text("\n".join(map(json.dumps, predictions)))
+    ocr = tmp_path / "ocr.jsonl"
+    ocr.write_text(json.dumps({"id": base["id"], "edited_ocr": "05!"}))
+    tables(Namespace(cohort=None, predictions=[path], text_ocr=ocr))
+    results = json.loads(capsys.readouterr().out)["fixed_epochs"]
+    trained = next(r for r in results if r["epoch"] == 10)
+    assert trained["table10"] == [{
+        "dataset": "ViTeX-Bench", "exact_ocr_match": True, "n": 1,
+        "release_correct": 1, "epoch10_correct": 0, "change_pp": -100,
+    }]

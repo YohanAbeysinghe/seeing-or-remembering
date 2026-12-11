@@ -311,9 +311,11 @@ def find_phrase_matches(
 
 
 def median_bbox(matches: Sequence[PhraseMatch]) -> tuple[float, float, float, float]:
-    return tuple(
-        statistics.median(match.bbox[index] for match in matches) for index in range(4)
-    )  # type: ignore[return-value]
+    x0, y0, x1, y1 = zip(*(match.bbox for match in matches), strict=True)
+    return (
+        statistics.median(x0), statistics.median(y0),
+        statistics.median(x1), statistics.median(y1),
+    )
 
 
 def cluster_matches(matches: Sequence[PhraseMatch]) -> list[list[PhraseMatch]]:
@@ -432,7 +434,6 @@ def contextual_crop_bbox(
 
 
 def pixel_polygon(item: OcrItem, width: int, height: int) -> list[tuple[int, int]]:
-    # all_coordinates in this dataset are pixels; normalized fallback points are <= 1.
     if all(0 <= coordinate <= 1 for point in item.polygon for coordinate in point):
         return [(round(x * width), round(y * height)) for x, y in item.polygon]
     return [(round(x), round(y)) for x, y in item.polygon]
@@ -583,7 +584,6 @@ def prepare(args: argparse.Namespace) -> tuple[Path, dict[str, Any]]:
     grounding_text = str(annotation["answer"])
     grounding_fallback = False
     if not all_matches:
-        # An answer such as "New variant" may appear on screen as just "VARIANT".
         token_candidates: list[tuple[tuple[float, ...], str, list[PhraseMatch]]] = []
         answer_tokens = list(
             dict.fromkeys(

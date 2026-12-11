@@ -7,7 +7,7 @@ import pytest
 from cove.controls.pad_video import pad
 from cove.controls.reorder_segments import reorder
 from cove.controls.rotate_options import rotations
-from cove.data import load_pairs
+from cove.data import load_pairs, validate_pair
 from cove.evaluation.paper_tables import COHORTS, summarize
 from cove.evaluation.score import is_correct
 from cove.training.exposure import training_examples
@@ -117,3 +117,43 @@ def test_rotation_requires_every_answer():
     assert summarize(rows)["edited"]["table2"]["rotate_options"]["correct"] == 0
     with pytest.raises(ValueError, match="rotations"):
         summarize(rows[:-1])
+
+
+def test_pair_enforces_question_answer_and_grounding_shift():
+    pair = {
+        "id": "test", "dataset": "MVBench", "task": "add_object",
+        "question": "How many?", "edit": {},
+        "original": {"clip": "source.mp4", "answer": "ONE"},
+        "edited": {"clip": "edit.mp4", "answer": "two", "question": "What color?"},
+    }
+    with pytest.raises(ValueError, match="same question"):
+        validate_pair(pair)
+    pair["edited"] = {"clip": "edit.mp4", "answer": " one "}
+    with pytest.raises(ValueError, match="change the correct answer"):
+        validate_pair(pair)
+    pair.update(task="pad_video", edit={"prefix_seconds": 2})
+    pair["original"]["answer"] = [[10, 13], [14, 15]]
+    pair["edited"]["answer"] = [[12, 15], [16, 17]]
+    validate_pair(pair)
+    pair["edited"]["answer"][1][0] = 14
+    with pytest.raises(ValueError, match="black prefix"):
+        validate_pair(pair)
+
+
+def test_video_only_excludes_normalized_qa_from_other_cohorts(tmp_path):
+    pair = {
+        "id": "source", "question": "How many?", "task": "add_object",
+        "original": {"clip": "source.mp4", "answer": "one"},
+        "edited": {"clip": "edit.mp4", "answer": "two"},
+    }
+    other = {
+        "question": "What material?",
+        "original": {"answer": "gold foil"},
+        "edited": {"answer": "silver foil"},
+    }
+    alternatives = {"source": {
+        "source": "separate manifest", "original_clip": "source.mp4",
+        "question": " What material? ", "answer": "Silver  foil",
+    }}
+    with pytest.raises(ValueError, match="overlaps"):
+        training_examples([pair], tmp_path, "video_other_qa", alternatives, [pair, other])

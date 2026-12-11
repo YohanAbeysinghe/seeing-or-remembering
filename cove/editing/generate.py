@@ -2,21 +2,30 @@
 
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
+
+import cv2
+
+from cove.editing.pisco import letterbox_resize
+from cove.video import decode, encode
 
 
 def generate_layers(source, stage, row):
     settings = row["edit"]
-    repo = Path(os.environ["COVE_LAYER_REPO"]).resolve()
+    repo = Path(os.environ["COVE_LAYER_REPO"]).expanduser().resolve(strict=True)
     seq = stage / "sequence"
     seq.mkdir()
     fps = settings["fps"]
     size = settings.get("sample_size", "384x672")
 
     def run(env_key, script, *args):
+        executable = shutil.which(os.path.expanduser(os.environ[env_key]))
+        if executable is None:
+            raise FileNotFoundError(f"Python executable configured by {env_key} was not found")
         subprocess.run(
-            [os.environ[env_key], str(repo / script), *map(str, args)],
+            [os.path.abspath(executable), str(repo / script), *map(str, args)],
             cwd=repo,
             check=True,
         )
@@ -34,46 +43,54 @@ def generate_layers(source, stage, row):
         "--fps",
         fps,
     )
-    grounding = stage / "boxes.json"
-    run(
-        "COVE_LOCATE_PYTHON",
-        "locate_grounding.py",
-        "--task",
-        "ground_single",
-        "--video",
-        seq / "input_video.mp4",
-        "--prompt",
-        settings["detect_phrase"],
-        "--output",
-        grounding,
-        "--max-frames",
-        24,
-        "--top-k",
-        5,
-    )
-    best = json.loads(grounding.read_text())[0]
-    bbox = ",".join(str(int(x)) for x in best["bbox"])
-    run(
-        "COVE_OMNI_PYTHON",
-        "generate_masks.py",
-        "--seq_dir",
-        seq,
-        "--ref_frame",
-        best["frame"],
-        "--bbox",
-        bbox,
-        "--fps",
-        fps,
-        "--sample_size",
-        size,
-    )
+    input_video = seq / "input_video.mp4"
+    if settings.get("tracking_masks"):
+        reference = settings.get("reference_frame", 0)
+        masks, _ = decode(settings["tracking_masks"])
+        masks = [cv2.cvtColor(mask, cv2.COLOR_BGR2GRAY) > 127 for mask in masks]
+        frames, _ = decode(input_video)
+    else:
+        from cove.editing.sam import track_masks
+
+        grounding = stage / "boxes.json"
+        run(
+            "COVE_LOCATE_PYTHON",
+            "locate_grounding.py",
+            "--task",
+            "ground_single",
+            "--video",
+            input_video,
+            "--prompt",
+            settings["detect_phrase"],
+            "--output",
+            grounding,
+            "--max-frames",
+            24,
+            "--top-k",
+            5,
+        )
+        best = json.loads(grounding.read_text())[0]
+        reference = int(best["frame"])
+        frames, _ = decode(input_video)
+        (masks,) = track_masks(frames, reference, settings.get("device", "cuda:0"), boxes=[best["bbox"]])
+    if len(masks) != len(frames) or any(mask.shape != frame.shape[:2] for frame, mask in zip(frames, masks)):
+        raise ValueError("Layer extraction requires one source-aligned mask per frame")
+    if not 0 <= reference < len(frames) or not masks[reference].any():
+        raise ValueError("Layer extraction requires a nonempty reference mask")
+    height, width = map(int, size.split("x"))
+    if frames[0].shape[:2] != (height, width):
+        encoded = seq / "input_video_prelb.mp4"
+        input_video.rename(encoded)
+        encode(input_video, (letterbox_resize(frame, width, height) for frame in frames), fps)
+    masks = (letterbox_resize(mask.astype("uint8") * 255, width, height, nearest=True) for mask in masks)
+    encode(seq / "mask_00.mp4", (cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR) for mask in masks), fps)
     common = [
         "--config.experiment.run_seqs=sequence",
         f"--config.data.data_rootdir={stage}",
         f"--config.data.sample_size={size}",
         f"--config.data.fps={fps}",
     ]
-    weights = Path(os.environ["COVE_CASPER_TRANSFORMER"]).resolve(strict=True)
+    weights = Path(os.environ["COVE_CASPER_TRANSFORMER"]).expanduser().resolve(strict=True)
     run(
         "COVE_OMNI_PYTHON",
         "inference/cogvideox_fun/predict_v2v.py",
@@ -97,16 +114,19 @@ def generate_layers(source, stage, row):
     if row["task"] == "remove_object":
         return layers / "bg", None, None
     ref = layers / "ref_edited.png"
-    run(
-        "COVE_QWEN_EDIT_PYTHON",
-        "qwen_edit.py",
-        "--input",
-        layers / "dt_fg00" / f"{int(best['frame']):05d}.png",
-        "--prompt",
-        settings["instruction"],
-        "--output",
-        ref,
-    )
+    if settings.get("edited_reference"):
+        shutil.copyfile(settings["edited_reference"], ref)
+    else:
+        run(
+            "COVE_QWEN_EDIT_PYTHON",
+            "qwen_edit.py",
+            "--input",
+            layers / "dt_fg00" / f"{reference:05d}.png",
+            "--prompt",
+            settings["instruction"],
+            "--output",
+            ref,
+        )
     run(
         "COVE_QWEN_EDIT_PYTHON",
         "qwen_batch_edit.py",

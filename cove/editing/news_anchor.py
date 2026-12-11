@@ -37,7 +37,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--fp32",
         action="store_true",
-        help="Run in full precision; validated for this installation without xformers.",
+        help="Run in full precision.",
     )
     parser.add_argument("--disable-font-mimic", action="store_true")
     parser.add_argument(

@@ -4,7 +4,7 @@ import subprocess
 import sys
 
 from cove.data import asset_root, config, load_pairs, records
-from cove.training.exposure import training_examples
+from cove.training.exposure import exposure_data, training_examples
 
 
 def experiment(args):
@@ -22,8 +22,10 @@ def experiment(args):
         raise ValueError("The exposure experiment requires QA-selected pairs")
     if len({r["task"] for r in rows}) != 1 or rows[0]["task"] not in protocol["tasks"]:
         raise ValueError("Select one task covered by this experiment")
-    alts = records(args.alternatives) if args.alternatives else []
-    training_examples(rows, root, args.condition, {r["id"]: r for r in alts})
+    if args.experiment == "exposure" and len({r["dataset"] for r in rows}) != 1:
+        raise ValueError("Exposure ablations train separately for each task–dataset pair")
+    _, alternatives, evaluation = exposure_data(args, rows, require_full_cohort=True)
+    training_examples(rows, root, args.condition, alternatives, evaluation)
     run = root / "runs" / args.run
     if run.name != args.run or args.run in ("", ".", ".."):
         raise ValueError("Use a single run name")
@@ -66,6 +68,8 @@ def experiment(args):
         train.append("--shard-model")
     if args.alternatives:
         train.extend(["--alternatives", str(args.alternatives)])
+    if args.evaluation_cohort:
+        train.extend(["--evaluation-cohort", str(args.evaluation_cohort)])
     if args.resume:
         train.append("--resume")
     subprocess.run(train, env=env, check=True)

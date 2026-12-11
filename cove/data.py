@@ -1,7 +1,9 @@
 import hashlib
 import json
-from collections import defaultdict
+import math
 import os
+import unicodedata
+from collections import defaultdict
 from importlib.resources import files
 from pathlib import Path
 
@@ -34,6 +36,61 @@ def records(path):
         return [json.loads(line) for line in stream if line.strip()]
 
 
+def normalize(value):
+    return " ".join(
+        unicodedata.normalize("NFKC", str(value)).casefold().strip().split()
+    )
+
+
+def validate_pair(row):
+    key = row["id"]
+    for field in ("dataset", "task", "question", "edit", "original", "edited"):
+        if field not in row:
+            raise ValueError(f"{key}: missing {field}")
+    original, edited = row["original"], row["edited"]
+    for name, view in (("original", original), ("edited", edited)):
+        if "answer" not in view:
+            raise ValueError(f"{key}: missing {name} answer")
+        question = normalize(view.get("question", row["question"]))
+        if not question or question != normalize(row["question"]):
+            raise ValueError(f"{key}: both videos must use the same question")
+        options = view.get("options", row.get("options"))
+        if options and (
+            view["answer"] not in options
+            or len(options) != len(set(map(normalize, options)))
+        ):
+            raise ValueError(f"{key}: {name} requires distinct options including its answer")
+    same_answer = normalize(original["answer"]) == normalize(edited["answer"])
+    if row["task"] == "rotate_options":
+        if edited["clip"] != original["clip"]:
+            raise ValueError(f"{key}: rotation must reuse the source clip")
+        options = original.get("options", row.get("options"))
+        if (
+            not same_answer or not options
+            or edited.get("options", row.get("options")) != options
+        ):
+            raise ValueError(
+                f"{key}: rotation requires the same semantic answer and starting option order"
+            )
+    elif row["task"] == "pad_video":
+        offset = row["edit"].get("prefix_seconds")
+        a, b = (view["answer"] for view in (original, edited))
+        a = a if a and isinstance(a[0], list) else [a]
+        b = b if b and isinstance(b[0], list) else [b]
+        if (
+            not isinstance(offset, (int, float)) or not math.isfinite(offset)
+            or offset <= 0 or len(a) != len(b)
+            or any(
+                len(source) != 2 or len(padded) != 2
+                or any(not math.isclose(s + offset, p, abs_tol=1e-8) for s, p in zip(source, padded))
+                for source, padded in zip(a, b)
+            )
+        ):
+            raise ValueError(f"{key}: all grounding intervals must shift by the black prefix duration")
+    elif same_answer:
+        raise ValueError(f"{key}: the edit must change the correct answer")
+
+
 def load_pairs(path, root):
     rows = records(path)
     seen = set()
@@ -44,9 +101,7 @@ def load_pairs(path, root):
         if key in seen:
             raise ValueError(f"Duplicate pair ID {key}")
         seen.add(key)
-        for field in ("dataset", "task", "question", "edit", "original", "edited"):
-            if field not in row:
-                raise ValueError(f"{key}: missing {field}")
+        validate_pair(row)
         for version in ("original", "edited"):
             view = row[version]
             clip = (root / "data" / view["clip"]).resolve(strict=True)
@@ -55,12 +110,6 @@ def load_pairs(path, root):
                 sources[size].add(clip)
             elif row["task"] != "rotate_options":
                 changed[size].add(clip)
-            if "answer" not in view:
-                raise ValueError(f"{key}: missing {version} answer")
-        if row["task"] == "rotate_options":
-            if row["edited"]["clip"] != row["original"]["clip"]:
-                raise ValueError(f"{key}: rotation must reuse the source clip")
-    # Size-indexed hashing also detects copied edits, without reading every video.
     for size in changed.keys() & sources.keys():
         originals, edits = sources[size], changed[size]
         if originals & edits or {file_hash(p) for p in originals} & {

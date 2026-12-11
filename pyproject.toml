@@ -14,7 +14,7 @@ train = ["torch>=2.6", "torchvision", "transformers==5.5.4", "peft==0.18.1", "ac
 molmo = ["torch>=2.6", "torchvision", "transformers==4.57.1", "peft==0.17.1", "accelerate>=1.10,<2", "huggingface-hub", "av", "einops", "scipy"]
 test = ["pytest>=8"]
 quality = ["scipy", "lpips", "dreamsim"]
-editing = ["imageio", "imageio-ffmpeg"]
+editing = ["av>=15", "imageio-ffmpeg"]
 grounding = ["pyarrow", "av", "imageio-ffmpeg"]
 
 [project.scripts]

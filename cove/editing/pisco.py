@@ -1,4 +1,4 @@
-"""PISCO stages recovered from scripts_object_addition/adaptive_pisco_object_edit.py."""
+"""Prepare, generate, and composite PISCO video edits."""
 
 from __future__ import annotations
 
@@ -7,25 +7,13 @@ import hashlib
 import json
 import math
 import os
-import shutil
-import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Sequence
 
 
 SCRIPT_PATH = Path(__file__).resolve()
-PISCO_REPO = Path(os.getenv("PISCO_REPO", "PISCO"))
-SAM2_REPO = Path(os.getenv("SAM2_REPO", "sam2"))
-SAM2_CHECKPOINT = Path(
-    os.getenv("SAM2_CHECKPOINT", SAM2_REPO / "checkpoints/sam2.1_hiera_base_plus.pt")
-)
-SAM2_CONFIG = "configs/sam2.1/sam2.1_hiera_b+.yaml"
-SAM2_LARGE_CHECKPOINT = Path(
-    os.getenv("SAM2_LARGE_CHECKPOINT", SAM2_REPO / "checkpoints/sam2.1_hiera_large.pt")
-)
-SAM2_LARGE_CONFIG = "configs/sam2.1/sam2.1_hiera_l.yaml"
 DEFAULT_PISCO_MODEL = "xiangbog/PISCO-14B"
 DEFAULT_DEPTH_MODEL = "depth-anything/Depth-Anything-V2-Small-hf"
 
@@ -46,6 +34,16 @@ def log(message: str) -> None:
 def read_json(path: Path) -> Any:
     with path.open("r", encoding="utf-8") as handle:
         return json.load(handle)
+
+
+def source_video(manifest: Path, recorded: str, original: Path | None) -> Path:
+    if original is not None:
+        return original.expanduser().resolve(strict=True)
+    path = Path(recorded).expanduser()
+    relative = manifest.parent / path
+    if not path.is_absolute() and not relative.exists() and path.is_file():
+        return path.resolve(strict=True)
+    return relative.resolve(strict=True)
 
 
 def write_json(path: Path, payload: Any) -> None:
@@ -226,32 +224,18 @@ def extract_model_window(
 
 def save_video(frames: Sequence[Any], path: Path, fps: float) -> None:
     import cv2
-    import imageio.v2 as imageio
+
+    from cove.video import encode_lossless
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    writer = imageio.get_writer(str(path), fps=fps, quality=10, macro_block_size=None)
-    try:
-        for frame in frames:
-            if frame.ndim == 3:
-                frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            writer.append_data(frame)
-    finally:
-        writer.close()
+    bgr = (frame if frame.ndim == 3 else cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR) for frame in frames)
+    encode_lossless(path, enumerate(bgr), fps)
 
 
 def read_video(path: Path) -> list[Any]:
-    import cv2
-    import imageio.v2 as imageio
-    import numpy as np
+    from cove.video import decode
 
-    reader = imageio.get_reader(str(path))
-    frames: list[Any] = []
-    try:
-        for frame in reader:
-            rgb = np.asarray(frame, dtype=np.uint8)
-            frames.append(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
-    finally:
-        reader.close()
+    frames, _ = decode(path)
     return frames
 
 
@@ -269,6 +253,10 @@ class DepthEstimator:
     def predict(self, frames_bgr: Sequence[Any]) -> list[Any]:
         import cv2
         import numpy as np
+
+        if self.backend == "none":
+            return [np.full(frame.shape[:2], 128, dtype=np.uint8) for frame in frames_bgr]
+
         import torch
         from PIL import Image
 
@@ -324,96 +312,18 @@ class DepthEstimator:
         ]
 
 
-def build_sam2_video_predictor(device: str, use_large_model: bool = False) -> Any:
-    checkpoint = SAM2_LARGE_CHECKPOINT if use_large_model else SAM2_CHECKPOINT
-    config = SAM2_LARGE_CONFIG if use_large_model else SAM2_CONFIG
-    if not checkpoint.is_file():
-        raise FileNotFoundError(checkpoint)
-    if str(SAM2_REPO) not in sys.path:
-        sys.path.insert(0, str(SAM2_REPO))
-    from sam2.build_sam import build_sam2_video_predictor
-
-    return build_sam2_video_predictor(
-        config,
-        str(checkpoint),
-        device=device,
-        apply_postprocessing=True,
-    )
-
-
-def write_sam_frames(frames: Sequence[Any], directory: Path) -> None:
-    import cv2
-
-    if directory.exists():
-        shutil.rmtree(directory)
-    directory.mkdir(parents=True)
-    for index, frame in enumerate(frames):
-        if not cv2.imwrite(
-            str(directory / f"{index:05d}.jpg"), frame, [cv2.IMWRITE_JPEG_QUALITY, 96]
-        ):
-            raise RuntimeError(f"Could not write SAM2 frame {index}")
-
-
-def sam2_track_boxes(
-    predictor: Any,
+def track_source_boxes(
     frames: Sequence[Any],
     boxes: Sequence[Sequence[int]],
     reference_index: int,
-    working_dir: Path,
+    device: str,
 ) -> tuple[list[Any], dict[str, Any]]:
     import numpy as np
-    import torch
 
-    write_sam_frames(frames, working_dir)
-    state = predictor.init_state(
-        video_path=str(working_dir),
-        offload_video_to_cpu=True,
-        offload_state_to_cpu=False,
-        async_loading_frames=False,
-    )
-    for object_id, box in enumerate(boxes, start=1):
-        predictor.add_new_points_or_box(
-            inference_state=state,
-            frame_idx=reference_index,
-            obj_id=object_id,
-            box=np.asarray(box, dtype=np.float32),
-        )
+    from cove.editing.sam import track_masks
+
     height, width = frames[0].shape[:2]
-    masks_by_object = {
-        object_id: [np.zeros((height, width), dtype=np.uint8) for _ in frames]
-        for object_id in range(1, len(boxes) + 1)
-    }
-
-    def collect(iterator: Iterable[Any]) -> None:
-        for frame_index, object_ids, logits in iterator:
-            for offset, object_id in enumerate(object_ids):
-                masks_by_object[int(object_id)][int(frame_index)] = (
-                    (logits[offset, 0] > 0.0).to(torch.uint8).cpu().numpy()
-                )
-
-    with torch.inference_mode():
-        if str(state["device"]).startswith("cuda"):
-            with torch.autocast("cuda", torch.bfloat16):
-                collect(
-                    predictor.propagate_in_video(state, start_frame_idx=reference_index)
-                )
-                if reference_index > 0:
-                    collect(
-                        predictor.propagate_in_video(
-                            state, start_frame_idx=reference_index, reverse=True
-                        )
-                    )
-        else:
-            collect(
-                predictor.propagate_in_video(state, start_frame_idx=reference_index)
-            )
-            if reference_index > 0:
-                collect(
-                    predictor.propagate_in_video(
-                        state, start_frame_idx=reference_index, reverse=True
-                    )
-                )
-    predictor.reset_state(state)
+    masks_by_object = dict(enumerate(track_masks(frames, reference_index, device, boxes=boxes), start=1))
     missing_before_flow: dict[str, list[int]] = {}
     repaired_by_flow: list[dict[str, int]] = []
     for object_id, object_masks in masks_by_object.items():
@@ -424,7 +334,7 @@ def sam2_track_boxes(
             missing_before_flow[str(object_id)] = missing
         if int(object_masks[reference_index].sum()) < 16:
             raise RuntimeError(
-                f"SAM2 produced an empty reference mask for object {object_id}; "
+                f"SAM 3.1 produced an empty reference mask for object {object_id}; "
                 "the Qwen removal box is not segmentable"
             )
         for index in range(reference_index + 1, len(frames)):
@@ -466,7 +376,7 @@ def sam2_track_boxes(
     }
     if any(area < 16 for area in report["area_per_frame"]):
         raise RuntimeError(
-            "SAM2/flow tracking produced an empty union mask; areas="
+            "SAM 3.1/flow tracking produced an empty union mask; areas="
             f"{report['area_per_frame']}"
         )
     return unions, report
@@ -807,6 +717,9 @@ def run_prepare(args: argparse.Namespace) -> int:
         raise ValueError(f"Plan is not ready: {args.plan}")
     output_dir = args.output_dir or args.plan.parent
     spec_path = output_dir / "adaptive_pisco_spec.json"
+    video = source_video(args.plan, plan["source_video"], args.original)
+    source_hash = sha256(video)
+    source_reference = os.path.relpath(video, output_dir.resolve())
     if spec_path.is_file() and not args.force:
         existing = read_json(spec_path)
         expected_masks = int(existing.get("temporal", {}).get("num_frames", 0))
@@ -817,15 +730,20 @@ def run_prepare(args: argparse.Namespace) -> int:
             == {"width": args.width, "height": args.height}
             and existing.get("conditioning", {}).get("resize_mode") == args.resize_mode
         )
-        if removal_controls_current:
+        conditioning = existing.get("conditioning", {})
+        if (
+            removal_controls_current
+            and conditioning.get("tracker") == "SAM3.1"
+            and conditioning.get("depth_backend") == args.depth_backend
+            and existing.get("source_video") == source_reference
+            and existing.get("source_video_sha256") == source_hash
+        ):
             log(f"[skip] existing prepared controls: {spec_path}")
             return 0
-        log(f"Rebuilding removal masks and geometry for {spec_path}")
-    video = Path(plan["source_video"])
+        log(f"Rebuilding controls and geometry for {spec_path}")
     info = probe_video(video)
     temporal = plan["temporal"]
     if args.resize_mode == "letterbox":
-        # Track at source resolution so the video and masks share one letterbox transform.
         tracking_frames, sampling_fps = extract_raw_window(
             video,
             info,
@@ -895,15 +813,8 @@ def run_prepare(args: argparse.Namespace) -> int:
         for box in geometry.get("target_bboxes_xyxy", [])
     ]
     if tracking_boxes:
-        predictor = build_sam2_video_predictor(
-            args.device, use_large_model=args.resize_mode == "letterbox"
-        )
-        tracked_source, tracking_report = sam2_track_boxes(
-            predictor,
-            tracking_frames,
-            tracking_boxes,
-            reference_index,
-            output_dir / "conditioning" / "sam_source_frames",
+        tracked_source, tracking_report = track_source_boxes(
+            tracking_frames, tracking_boxes, reference_index, args.device
         )
         tracking_preflight, tracking_errors = tracking_stability_preflight(
             tracking_report,
@@ -918,12 +829,12 @@ def run_prepare(args: argparse.Namespace) -> int:
                 {
                     "status": "unstable_object_tracking",
                     "errors": tracking_errors,
-                    "sam2_tracking": tracking_report,
+                    "sam3_tracking": tracking_report,
                     "recommended_fallback": "legacy_addition",
                 },
             )
             raise RuntimeError(
-                "SAM2/flow tracking failed stability preflight: "
+                "SAM 3.1/flow tracking failed stability preflight: "
                 + "; ".join(tracking_errors)
             )
         if args.resize_mode == "letterbox":
@@ -1001,7 +912,6 @@ def run_prepare(args: argparse.Namespace) -> int:
     source_mask_dir = conditioning / "full_source_masks"
     clear_pngs(source_mask_dir)
     if operation == "remove":
-        # Casper applies dilation when it loads the SAM2 mask.
         for index, tracked in enumerate(tracked_source):
             cv2.imwrite(
                 str(source_mask_dir / f"{index:05d}.png"),
@@ -1035,10 +945,11 @@ def run_prepare(args: argparse.Namespace) -> int:
 
     prepared = {
         "schema_version": 1,
-        "pipeline": "adaptive Qwen placement + ROI PISCO + dynamic SAM2/flow masking",
+        "pipeline": "adaptive Qwen placement + ROI PISCO + dynamic SAM 3.1/flow masking",
         "sample_id": plan["sample_id"],
         "dataset": plan["dataset"],
-        "source_video": plan["source_video"],
+        "source_video": source_reference,
+        "source_video_sha256": source_hash,
         "plan": str(args.plan.resolve()),
         "plan_hash": plan["plan_hash"],
         "operation": operation,
@@ -1062,10 +973,11 @@ def run_prepare(args: argparse.Namespace) -> int:
         "conditioning": {
             "depth_backend": args.depth_backend,
             "depth_model": args.depth_model
-            if args.depth_backend != "luminance"
+            if args.depth_backend == "depth-anything"
             else None,
             "reference_depth_values": depth_values,
-            "sam2_tracking": tracking_report,
+            "sam3_tracking": tracking_report,
+            "tracker": "SAM3.1",
             "resize_mode": args.resize_mode,
             "casper_source_masks": (
                 "conditioning/full_source_masks/*.png"
@@ -1082,6 +994,7 @@ def run_prepare(args: argparse.Namespace) -> int:
         "preparation_hash": canonical_hash(
             {
                 "plan_hash": plan["plan_hash"],
+                "source_video_sha256": source_hash,
                 "num_frames": args.num_frames,
                 "width": args.width,
                 "height": args.height,
@@ -1101,8 +1014,6 @@ def run_prepare(args: argparse.Namespace) -> int:
 def load_pisco_pipeline(offload_mode: str) -> Any:
     import torch
 
-    if str(PISCO_REPO) not in sys.path:
-        sys.path.insert(0, str(PISCO_REPO))
     from diffsynth.pipelines.wan_video import ModelConfig, WanVideoPipeline
     from inference.utils import vram_config as cpu_vram_config
 
@@ -1176,8 +1087,11 @@ def run_generate(args: argparse.Namespace) -> int:
         if read_json(record_path).get("generation_hash") == generation_hash:
             log(f"[skip] matching PISCO generation: {destination}")
             return 0
-    if str(PISCO_REPO) not in sys.path:
-        sys.path.insert(0, str(PISCO_REPO))
+    checkout = os.getenv("PISCO_REPO")
+    if checkout:
+        checkout = str(Path(checkout).expanduser().resolve(strict=True))
+        if checkout not in sys.path:
+            sys.path.insert(0, checkout)
     from diffsynth.utils.data import VideoData, save_video as pisco_save_video
     from inference.utils import load_image_sequence
 
@@ -1260,7 +1174,6 @@ def warp_mask(source_mask: Any, source_frame: Any, destination_frame: Any) -> An
 
     source_gray = cv2.cvtColor(source_frame, cv2.COLOR_BGR2GRAY)
     destination_gray = cv2.cvtColor(destination_frame, cv2.COLOR_BGR2GRAY)
-    # Backward flow maps each destination pixel to its location in the source.
     backward = cv2.calcOpticalFlowFarneback(
         destination_gray, source_gray, None, 0.5, 4, 21, 4, 7, 1.5, 0
     )
@@ -1322,6 +1235,7 @@ def stabilize_per_frame_masks(
     planned_masks: Sequence[Any],
     context_pixels: int,
     change_threshold: float,
+    use_flow: bool = True,
 ) -> tuple[list[Any], list[dict[str, Any]]]:
     import cv2
     import numpy as np
@@ -1335,14 +1249,15 @@ def stabilize_per_frame_masks(
     backward: list[Any] = [
         np.zeros_like(sam_masks[0], dtype=np.float32) for _ in range(count)
     ]
-    for index in range(1, count):
-        forward[index] = warp_mask(
-            sam_masks[index - 1], clean_frames[index - 1], clean_frames[index]
-        )
-    for index in range(count - 2, -1, -1):
-        backward[index] = warp_mask(
-            sam_masks[index + 1], clean_frames[index + 1], clean_frames[index]
-        )
+    if use_flow:
+        for index in range(1, count):
+            forward[index] = warp_mask(
+                sam_masks[index - 1], clean_frames[index - 1], clean_frames[index]
+            )
+        for index in range(count - 2, -1, -1):
+            backward[index] = warp_mask(
+                sam_masks[index + 1], clean_frames[index + 1], clean_frames[index]
+            )
 
     kernel_size = context_pixels * 2 + 1
     context_kernel = cv2.getStructuringElement(
@@ -1365,7 +1280,6 @@ def stabilize_per_frame_masks(
             + 0.20 * change
         )
         fused = ((score >= 0.46) & (allowed > 0)).astype(np.uint8)
-        # Actual generated change prevents a propagated mask from painting clean/no-op pixels.
         evidence_gate = cv2.dilate(
             change, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
         )
@@ -1428,89 +1342,15 @@ def composite(clean: Any, generated: Any, alpha: Any) -> Any:
     return result
 
 
-def splice_silent_window(
-    source: Path,
-    window: Path,
-    start_seconds: float,
-    duration_seconds: float,
-    fps: float,
-    width: int,
-    height: int,
-    destination: Path,
-    resize_mode: str = "center-crop",
-) -> None:
-    import imageio_ffmpeg
-
-    info = probe_video(source)
-    end = min(info.duration, start_seconds + duration_seconds)
-    if resize_mode == "letterbox":
-        source_filter = (
-            f"fps={fps:.9f},scale={width}:{height}:force_original_aspect_ratio=decrease:flags=lanczos,"
-            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,setsar=1"
-        )
-    elif resize_mode == "center-crop":
-        source_filter = (
-            f"fps={fps:.9f},scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,"
-            f"crop={width}:{height},setsar=1"
-        )
-    else:
-        raise ValueError(f"Unknown resize mode: {resize_mode}")
-    pieces: list[str] = []
-    labels: list[str] = []
-    if start_seconds > 0.5 / fps:
-        pieces.append(
-            f"[0:v]{source_filter},trim=0:{start_seconds:.9f},setpts=PTS-STARTPTS[pre]"
-        )
-        labels.append("[pre]")
-    pieces.append(
-        f"[1:v]fps={fps:.9f},scale={width}:{height},trim=duration={duration_seconds:.9f},setpts=PTS-STARTPTS[edit]"
-    )
-    labels.append("[edit]")
-    if end < info.duration - 0.5 / fps:
-        pieces.append(
-            f"[0:v]{source_filter},trim=start={end:.9f},setpts=PTS-STARTPTS[post]"
-        )
-        labels.append("[post]")
-    pieces.append(
-        f"{''.join(labels)}concat=n={len(labels)}:v=1:a=0[vout]"
-        if len(labels) > 1
-        else f"{labels[0]}null[vout]"
-    )
-    command = [
-        imageio_ffmpeg.get_ffmpeg_exe(),
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-y",
-        "-i",
-        str(source),
-        "-i",
-        str(window),
-        "-filter_complex",
-        ";".join(pieces),
-        "-map",
-        "[vout]",
-        "-r",
-        f"{fps:.9f}",
-        "-fps_mode",
-        "cfr",
-        "-c:v",
-        "libx264",
-        "-crf",
-        "16",
-        "-pix_fmt",
-        "yuv420p",
-        "-an",
-        str(destination),
-    ]
-    subprocess.run(command, check=True)
-
-
 def run_finalize(args: argparse.Namespace) -> int:
     import cv2
     import numpy as np
 
     spec = read_json(args.spec)
+    original = source_video(args.spec, spec["source_video"], args.original)
+    source_hash = spec.get("source_video_sha256")
+    if source_hash and sha256(original) != source_hash:
+        raise ValueError(f"Source video does not match the prepared edit: {original}")
     output_dir = args.output_dir or args.spec.parent
     raw_path = output_dir / "pisco_roi_raw.mp4"
     clean = read_video(output_dir / "conditioning" / "full_clean.mp4")
@@ -1534,39 +1374,17 @@ def run_finalize(args: argparse.Namespace) -> int:
         for path in anchor_paths
     ]
     operation = spec["operation"]
-    segmentation_frames = candidates if operation == "add" else clean
-    predictor = build_sam2_video_predictor(args.device)
-    reference_index = int(spec["temporal"]["reference_frame"])
-    write_sam_frames(
-        segmentation_frames, output_dir / "conditioning" / "sam_finalize_frames"
-    )
-    state = predictor.init_state(
-        video_path=str(output_dir / "conditioning" / "sam_finalize_frames"),
-        offload_video_to_cpu=True,
-    )
-    predictor.add_new_mask(state, reference_index, 1, planned[reference_index] > 0)
-    sam_masks = [np.zeros_like(planned[0]) for _ in range(expected)]
+    from cove.editing.add_object import render_insertion
 
-    def collect(iterator: Iterable[Any]) -> None:
-        for frame_index, _, logits in iterator:
-            sam_masks[int(frame_index)] = (
-                (logits[0, 0] > 0).to("cpu").numpy().astype(np.uint8)
-            )
+    sam_masks = planned
+    if args.without != "segmentation":
+        from cove.editing.sam import track_masks
 
-    import torch
-
-    with (
-        torch.inference_mode(),
-        torch.autocast("cuda", torch.bfloat16, enabled=args.device.startswith("cuda")),
-    ):
-        collect(predictor.propagate_in_video(state, start_frame_idx=reference_index))
-        if reference_index > 0:
-            collect(
-                predictor.propagate_in_video(
-                    state, start_frame_idx=reference_index, reverse=True
-                )
-            )
-    predictor.reset_state(state)
+        segmentation_frames = candidates if operation == "add" else clean
+        reference_index = int(spec["temporal"]["reference_frame"])
+        (sam_masks,) = track_masks(
+            segmentation_frames, reference_index, args.device, seed_mask=planned[reference_index]
+        )
     masks, reports = stabilize_per_frame_masks(
         clean,
         candidates,
@@ -1574,14 +1392,16 @@ def run_finalize(args: argparse.Namespace) -> int:
         planned,
         args.context_pixels,
         args.change_threshold,
+        use_flow=args.without != "flow",
     )
     final_frames: list[Any] = []
     alpha_frames: list[Any] = []
+    use_depth = spec.get("conditioning", {}).get("depth_backend") != "none"
     for index, (clean_frame, candidate, mask) in enumerate(
         zip(clean, candidates, masks)
     ):
         protected = 0
-        if operation == "add":
+        if operation == "add" and use_depth:
             mask, protected = depth_protect(
                 mask, planned[index], depth[index], args.depth_occlusion_margin
             )
@@ -1601,16 +1421,7 @@ def run_finalize(args: argparse.Namespace) -> int:
             str(mask_dir / f"{index:05d}.png"), np.round(alpha * 255).astype(np.uint8)
         )
     full_video = output_dir / "video.mp4"
-    splice_silent_window(
-        Path(spec["source_video"]),
-        window_path,
-        float(spec["temporal"]["window_start_seconds"]),
-        expected / fps,
-        fps,
-        int(spec["full_frame"]["width"]),
-        int(spec["full_frame"]["height"]),
-        full_video,
-    )
+    render_insertion(original, full_video, spec, candidates, alpha_frames)
     maximum_area = max(report["final_alpha_area"] for report in reports) / float(
         clean[0].shape[0] * clean[0].shape[1]
     )
@@ -1622,7 +1433,11 @@ def run_finalize(args: argparse.Namespace) -> int:
         else "reject",
         "sample_id": spec["sample_id"],
         "operation": operation,
-        "mask_strategy": "per-frame SAM2 video propagation + bidirectional optical flow + clean/generated change evidence",
+        "components": {
+            "insertion_segmentation": args.without != "segmentation",
+            "flow_refinement": args.without != "flow",
+            "depth_conditioning": use_depth,
+        },
         "static_temporal_consensus_used": False,
         "checks": {
             "maximum_mask_area_pass": maximum_area <= args.maximum_mask_area_fraction,
@@ -1663,6 +1478,7 @@ def main():
     commands = parser.add_subparsers(dest="stage", required=True)
     prepare = commands.add_parser("prepare", help="Build tracked PISCO controls")
     prepare.add_argument("--plan", type=Path, required=True)
+    prepare.add_argument("--original", type=Path, help="Override the source video path in the plan")
     prepare.add_argument("--output-dir", type=Path, default=None)
     prepare.add_argument("--device", default="cuda:0")
     prepare.add_argument("--num-frames", type=int, default=49)
@@ -1673,7 +1489,7 @@ def main():
     )
     prepare.add_argument(
         "--depth-backend",
-        choices=("depth-anything", "luminance"),
+        choices=("depth-anything", "none", "luminance"),
         default="depth-anything",
     )
     prepare.add_argument("--depth-model", default=DEFAULT_DEPTH_MODEL)
@@ -1699,11 +1515,13 @@ def main():
     generate.add_argument("--force", action="store_true")
 
     finalize = commands.add_parser(
-        "finalize", help="Per-frame SAM2/flow/change compositing"
+        "finalize", help="Per-frame SAM 3.1/flow/change compositing"
     )
     finalize.add_argument("--spec", type=Path, required=True)
+    finalize.add_argument("--original", type=Path, help="Override the source video path in the prepared spec")
     finalize.add_argument("--output-dir", type=Path, default=None)
     finalize.add_argument("--device", default="cuda:0")
+    finalize.add_argument("--without", choices=("segmentation", "flow"))
     finalize.add_argument("--context-pixels", type=int, default=10)
     finalize.add_argument("--change-threshold", type=float, default=4.0)
     finalize.add_argument("--depth-occlusion-margin", type=float, default=18.0)

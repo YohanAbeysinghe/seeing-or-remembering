@@ -1,4 +1,6 @@
 from contextlib import contextmanager
+from fractions import Fraction
+from itertools import chain
 from pathlib import Path
 
 import cv2
@@ -50,6 +52,51 @@ def encode(path, frames, fps):
             writer.write(frame)
     finally:
         writer.release()
+
+
+def encode_lossless(path, frames, rate, time_base=None):
+    import av
+
+    frames = iter(frames)
+    first = next(frames, None)
+    if first is None:
+        raise ValueError(f"Cannot encode an empty video: {path}")
+    rate = Fraction(rate).limit_denominator(1000000)
+    time_base = time_base or 1 / rate
+    with av.open(str(path), "w") as video:
+        stream = video.add_stream("libx264rgb", rate=rate)
+        stream.height, stream.width = first[1].shape[:2]
+        stream.pix_fmt = "bgr24"
+        stream.time_base = stream.codec_context.time_base = time_base
+        stream.options = {"crf": "0", "preset": "veryfast", "bf": "0"}
+        for pts, pixels in chain([first], frames):
+            frame = av.VideoFrame.from_ndarray(pixels, format="bgr24")
+            frame.pts = pts
+            frame.time_base = time_base
+            for packet in stream.encode(frame):
+                video.mux(packet)
+        for packet in stream.encode():
+            video.mux(packet)
+
+
+def render_native(source, destination, edit):
+    import av
+
+    with av.open(str(source)) as video:
+        stream = video.streams.video[0]
+
+        def frames():
+            start = None
+            for frame in video.decode(stream):
+                if frame.pts is None or frame.time_base is None:
+                    raise ValueError(f"Missing frame timestamp in {source}")
+                position = frame.pts * frame.time_base
+                start = position if start is None else start
+                elapsed = position - start
+                pixels = frame.to_ndarray(format="bgr24")
+                yield round(elapsed / stream.time_base), edit(pixels, float(elapsed))
+
+        encode_lossless(destination, frames(), stream.average_rate or stream.guessed_rate, stream.time_base)
 
 
 def sample(path, count, pixel_cap):

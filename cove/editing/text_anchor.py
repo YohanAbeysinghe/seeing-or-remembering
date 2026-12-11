@@ -168,7 +168,6 @@ def refine_text_bbox(frame: Any, tracking_mask: Any) -> tuple[int, int, int, int
         width,
         height,
     )
-    # A failed contrast estimate must not silently select most of the broad mask.
     if refined[3] - refined[1] > raw_height * 0.72:
         raise ValueError("Contrast-supported text row is implausibly tall")
     return refined

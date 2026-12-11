@@ -50,8 +50,6 @@ def check(root, source):
             decoded = dst.decode(b)
             if np.max(next(decoded).to_ndarray(format="rgb24")) > 2:
                 raise ValueError(f"Nonblack prefix in {edited}")
-            # A nonzero source start PTS can change the container's reported average
-            # rate. Compare corresponding content timestamps on the two streams.
             for _ in range(count):
                 first_content = next(decoded)
             source_frames = src.decode(a)

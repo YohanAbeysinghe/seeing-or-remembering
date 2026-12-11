@@ -1,13 +1,15 @@
 """Build paired manifests from the archived evaluation annotations."""
 
 import json
-import subprocess
 import os
+import random
+import re
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from cove.data import asset_root, file_hash, records
+from cove.data import asset_root, file_hash, records, validate_pair
 
 
 def vitex(source, edits):
@@ -80,8 +82,6 @@ def five(base):
         key = Path(settings["seq_dir"]).name
         a = by_id[key]
         lines = a["multiple_choice_question"].strip().splitlines()
-        import re
-
         options = [
             re.sub(r"^\s*[a-zA-Z][).:]\s*", "", line).strip()
             for line in lines[1:]
@@ -95,18 +95,20 @@ def five(base):
         edited = (base / "output/color_transfer" / f"{key}_color_transfer.mp4").resolve(
             strict=True
         )
+        original_answer, edited_answer = options[:2]
+        random.Random(f"42:FiVE:{key}").shuffle(options)
         yield {
             "id": "five/" + key,
             "dataset": "FiVE",
             "task": "change_material",
             "question": lines[0],
             "options": options,
-            "original": {"clip": str(clip), "answer": options[0]},
-            "edited": {"clip": str(edited), "answer": options[1]},
+            "original": {"clip": str(clip), "answer": original_answer},
+            "edited": {"clip": str(edited), "answer": edited_answer},
             "edit": {
                 "instruction": a["instruction"],
                 "source": "edit4_FiVE.json",
-                "option_order": "published annotation",
+                "option_order_seed": 42,
             },
         }
 
@@ -178,7 +180,6 @@ def nextgqa(source, data):
 
     rows = pq.read_table(source / "test-00000-of-00001.parquet").to_pylist()
     clips = list(dict.fromkeys(row["video"] for row in rows))
-    # Cache clips independently. The final manifest follows the official annotation order.
     workers = int(os.environ.get("COVE_VIDEO_WORKERS", "1"))
     with ThreadPoolExecutor(max_workers=workers) as pool:
         futures = {
@@ -228,6 +229,7 @@ def prepare_cohort(args):
         ids = set()
         with staged.open("w") as stream:
             for row in rows:
+                validate_pair(row)
                 if row["id"] in ids:
                     raise ValueError(f"Duplicate {row['id']}")
                 ids.add(row["id"])
