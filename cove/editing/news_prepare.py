@@ -116,7 +116,6 @@ def compact_text(value: Any) -> str:
 
 
 def transfer_case(source: str, target: str) -> str:
-    """Transfer dominant OCR casing consistently with the inference stage."""
     letters = "".join(character for character in source if character.isalpha())
     if letters and letters.isupper():
         return target.upper()
@@ -181,7 +180,6 @@ def parse_polygon(
             math.isfinite(coordinate) for point in points for coordinate in point
         ):
             return points
-    # Normalized fallback; converted to pixels after the source frame is loaded.
     x1, y1, x2, y2 = bbox
     return ((x1, y1), (x2, y1), (x2, y2), (x1, y2))
 

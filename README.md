@@ -2,35 +2,31 @@
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
   <a href="#model-zoo">Model Zoo</a> ·
-  <a href="docs/reproduction.md">Reproduction guide</a> ·
-  <a href="docs/validation.md">Validation</a>
+  <a href="docs/reproduction.md">Reproduction guide</a>
 </p>
 
-When the video changes but the question stays the same, does a model follow the visual evidence or repeat the answer it saw in training? We train on original video–question–answer triples, hold out their edited counterparts, and evaluate both versions before and after training.
+Does a model follow the video or repeat an answer it saw in training? We train on original clips and their question–answer pairs, then evaluate the same questions on original and edited clips.
 
 ![The same speaker wears a grey sweater in the original video and a blue sweater in the edited video. The model’s answers are shown before and after fine-tuning.](docs/figures/sweater-recoloring.png)
 
-**Figure 1.** Before training on the original clip, the model answers “grey” for the original sweater and “blue” for the edit. After training on the original clip and its question–answer pair, it answers “grey” for both.
+**Figure 1.** The model identifies both sweater colors before training. After training on the grey sweater, it answers “grey” for both clips.
 
 ## Quick start
 
 ### Install
 
-From the repository root, use Python 3.11 in a virtual environment with a CUDA-compatible PyTorch build. For Qwen and InternVL, run the following in Bash.
+For Qwen or InternVL, run these commands from the repository root in a Python 3.11 environment with CUDA-compatible PyTorch.
 
 ```bash
 python -m pip install -e '.[train,test]'
 export COVE_ROOT="${COVE_ROOT:-$HOME/cove-assets}"
-export HF_HOME="$COVE_ROOT/models"
 ```
 
-Use a separate environment with `python -m pip install -e '.[molmo,test]'` for Molmo2, which uses a different Transformers version. Run the tests with `python -m pytest -q`. For CPU-only compositing and scoring, `python -m pip install -e .` is sufficient. Under `$COVE_ROOT`, clips go in `data/`, release weights in `models/`, and checkpoints and predictions in `runs/`.
+For Molmo2, use `python -m pip install -e '.[molmo,test]'` in a separate environment. For CPU-only compositing and scoring, use `python -m pip install -e .`. Under `$COVE_ROOT`, clips go in `data/`, weights in `models/`, and outputs in `runs/`.
 
 ### Build the edited clip
 
-In the MVBench example, adding one stationary brown object changes the answer from **one (D)** to **two (C)**. [Compare the original clip, archived edit, and rebuilt edit](examples/object_addition/timeline.jpg).
-
-You need the MVBench source `video_12406.mp4` and the archived PISCO run for `q0019_video_12406`. The repository includes the [QA and edit specification](examples/object_addition/q0019_video_12406.json). Set `SOURCE_MP4` to the source file and `PISCO_RUN` to the directory containing `adaptive_pisco_spec.json`, `pisco_roi_raw.mp4`, `conditioning/full_clean.mp4`, and `masking/dynamic_masks/`.
+Set `SOURCE_MP4` to the MVBench clip `video_12406.mp4` and `PISCO_RUN` to its archived run containing `adaptive_pisco_spec.json`, `pisco_roi_raw.mp4`, `conditioning/full_clean.mp4`, and `masking/dynamic_masks/`. Compositing the saved edit changes the count of stationary brown objects from one to two. [Frame comparison](examples/object_addition/timeline.jpg)
 
 ```bash
 spec=examples/object_addition/q0019_video_12406.json
@@ -38,11 +34,11 @@ cove add-object --spec "$spec" --original "$SOURCE_MP4" --saved-run "$PISCO_RUN"
 pairs="$COVE_ROOT/data/q0019_video_12406-composite/pairs.jsonl"
 ```
 
-This rebuilds the edit from the saved generated region and masks and writes both clips alongside the paired QA. If you already have paired clips, set `pairs` to your JSONL manifest and start below. Clip paths in the manifest are relative to `$COVE_ROOT/data/`.
+For your own clips, set `pairs` to a JSONL manifest with one entry per QA pair. Relative clip paths resolve under `$COVE_ROOT/data/`. [Example entry](examples/object_addition/q0019_video_12406.json)
 
 ### Train and compare answers
 
-The Qwen3.5-9B example takes one LoRA optimizer step on the original clip using four frames. It ran on one 24 GB GPU. Download the pinned release once on a connected machine. The remaining commands reuse the cache offline.
+Download the pinned checkpoint once, then run a four-frame LoRA pilot on the original clip.
 
 ```bash
 model=qwen3.5-9b
@@ -52,7 +48,7 @@ out="$COVE_ROOT/runs/$run"
 cove train --model "$model" --method lora --protocol pilot --offline --pairs "$pairs" --run "$run"
 ```
 
-Evaluate both clips with the release and the trained adapter. For the single-pair example the trained checkpoint is `checkpoint-1`. With a larger manifest, select the desired `checkpoint-*` directory from the run.
+Evaluate both clips before and after training. The single-pair pilot writes `checkpoint-1`. For a larger manifest, select the checkpoint you want to score.
 
 ```bash
 checkpoint="$out/checkpoint-1"
@@ -63,11 +59,11 @@ done
 cove tables "$out/release.jsonl" "$out/$(basename "$checkpoint").jsonl" --cohort "$pairs" > "$out/comparison.json"
 ```
 
-The JSONL files contain the raw response and expected answer for each clip. The final command runs on CPU and reports original and edited accuracy separately. In the saved Qwen pilot, both checkpoints answered D on the original and C on the edit.
+`comparison.json` reports original and edited scores. The two JSONL files contain the raw answers.
 
 ## Model Zoo
 
-Each model link opens the exact upstream weights used as the epoch-zero baseline. Pass the config name to `cove download --model` or `cove train --model`. The training methods in the table completed an update, checkpoint save, and reload on the counting example.
+Use the model ID with `--model`. Each row links the pinned base weights and lists the methods tested through training, saving, and reloading on one video pair.
 
 | Base checkpoint | Config / CLI model ID | Verified training | Tested LoRA GPUs |
 |---|---|---|---|
@@ -78,23 +74,23 @@ Each model link opens the exact upstream weights used as the epoch-zero baseline
 | [InternVL3.5-38B](https://huggingface.co/OpenGVLab/InternVL3_5-38B-HF/tree/7c830fc25e874f9a861087e3c70587f2b9b555f3) | [`internvl3.5-38b`](configs/models/internvl3.5-38b.yaml) | LoRA | 2 × 48 GB |
 | [Molmo2-8B](https://huggingface.co/allenai/Molmo2-8B/tree/e28fa28597e5ec5e0cca2201dd8ab33d48bc4a1b) | [`molmo2-8b`](configs/models/molmo2-8b.yaml) | LoRA, full | 1 × 24 GB |
 
-These allocations ran a four-frame, single-pair LoRA pilot. The paper protocol uses 16 frames. For multi-GPU pilots, use `--shard-model` during training and `--distribute` during prediction. See the [per-device memory measurements and full-tuning allocations](docs/validation.md#training-memory).
+GPU allocations are for four-frame LoRA pilots. The paper protocol uses 16 frames. [Measured memory, including full fine-tuning](docs/reproduction.md#training-memory)
 
 ## Paper experiments
 
 ![Original and edited frames for five questions about a sign, a beanie, blue cubes, red cups, and a plant pot. Yellow boxes mark the edited regions.](docs/figures/semantic-edits.png)
 
-**Figure 4.** Each row pairs the original frames on the left with an edit on the right. Reading down the figure, the edits replace text, recolor an object, add an object, remove an object, and change a material. The center column shows how each edit changes the correct answer.
+**Figure 4.** Five edits change the answer to the same question. Original frames are on the left and edited frames on the right.
 
-Use `cove experiment main` to train on original clips and evaluate both versions at epochs 0, 1, and 10. Use `exposure` for the Qwen exposure ablations and `tuning` for the LoRA and full-tuning comparison. Each invocation runs one model and one task cohort. The [reproduction guide](docs/reproduction.md#training-and-inference) lists the commands, required assets, and available evidence for each experiment.
+Run the [main experiment, exposure ablations, or full-tuning comparison](docs/reproduction.md#training-and-inference) on one task cohort at a time.
 
 ## Slurm
 
-From the environment where `cove` is installed, pass the manifest prepared above to the pilot launcher. The compute node needs access to the same assets and environment.
+Submit from the installed environment with the checkpoint cached and the assets accessible to the compute node.
 
 ```bash
 export COVE_PAIRS="$pairs"
 sbatch --gres=gpu:1 scripts/slurm/pilot.sh "$model" "pilot-$(date +%s)" lora
 ```
 
-For model sharding, request multiple GPUs and set `COVE_SHARD_MODEL=1`. The corresponding CLI flags are `--shard-model` for training and `--distribute` for prediction.
+For multi-GPU pilots, request the allocation in the Model Zoo and set `COVE_SHARD_MODEL=1`.

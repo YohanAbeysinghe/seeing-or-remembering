@@ -1537,7 +1537,6 @@ def run_finalize(args: argparse.Namespace) -> int:
     segmentation_frames = candidates if operation == "add" else clean
     predictor = build_sam2_video_predictor(args.device)
     reference_index = int(spec["temporal"]["reference_frame"])
-    # Seed SAM2 video with the prepared per-frame plan mask, not a static bounding box.
     write_sam_frames(
         segmentation_frames, output_dir / "conditioning" / "sam_finalize_frames"
     )

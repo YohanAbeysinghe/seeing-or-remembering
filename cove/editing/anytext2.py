@@ -21,8 +21,6 @@ LOGGER = logging.getLogger("newsvideoqa_anytext2")
 
 @dataclass
 class AnyText2Session:
-    """A model kept resident on one process-visible CUDA device."""
-
     model: Any
     torch: Any
     anytext2_root: Path
@@ -60,7 +58,6 @@ def normalize_text(value: Any) -> str:
 
 
 def transfer_case(source: str, target: str) -> str:
-    """Transfer the dominant OCR casing without changing mixed-case targets."""
     letters = "".join(character for character in source if character.isalpha())
     if letters and letters.isupper():
         return target.upper()
@@ -270,7 +267,6 @@ def source_relative_text_position_mask(
     text_size_scale: float,
     reference_font_path: Path,
 ) -> tuple[Any, dict[str, Any]]:
-    """Fit a target placement box at a requested scale relative to source text."""
     import cv2
     import numpy as np
     from PIL import ImageFont
@@ -397,7 +393,6 @@ def recognize_candidate(
 def candidate_foreground_color(
     candidate_rgb: Any, position_mask: Any, background_rgb: list[int]
 ) -> list[int] | None:
-    """Estimate the generated foreground color for style-aware selection."""
     import cv2
     import numpy as np
 
@@ -693,7 +688,6 @@ def edit_anchor(
     target_glyph_height: int = 48,
     text_size_scale: float | None = None,
 ) -> tuple[Path, dict[str, Any]]:
-    """Edit one prepared anchor using an already loaded session."""
     import cv2
     import numpy as np
 
