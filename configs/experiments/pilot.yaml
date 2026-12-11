@@ -1,0 +1,9 @@
+name: pilot
+epochs: 1
+frames: 4
+pixels: 50176
+workers: 1
+accumulate: 1
+seed: 42
+warmup: 0
+max_new_tokens: 32

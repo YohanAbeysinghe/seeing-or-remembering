@@ -1,0 +1,9 @@
+name: paper
+epochs: 10
+frames: 16
+pixels: 200704
+workers: 4
+accumulate: 4
+seed: 42
+warmup: 0.03
+max_new_tokens: 32

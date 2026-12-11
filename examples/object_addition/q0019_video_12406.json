@@ -1,0 +1,69 @@
+{
+  "id": "q0019_video_12406",
+  "dataset": "MVBench",
+  "task": "add_object",
+  "question": "How many brown objects are stationary?",
+  "options": [
+    "3",
+    "0",
+    "2",
+    "1"
+  ],
+  "original": {
+    "clip": "q0019_video_12406/original.mp4",
+    "answer": "1"
+  },
+  "edited": {
+    "clip": "q0019_video_12406/edited.mp4",
+    "answer": "2"
+  },
+  "edit": {
+    "operation": "add",
+    "object": "brown object",
+    "temporal": {
+      "window_start_seconds": 0.0,
+      "window_duration_seconds": 5.0,
+      "sampling_fps": 9.8,
+      "num_frames": 49,
+      "reference_frame": 0,
+      "keyframes": [
+        0,
+        12,
+        24,
+        36,
+        48
+      ]
+    },
+    "roi": {
+      "xyxy": [
+        0,
+        30,
+        250,
+        174
+      ],
+      "width": 832,
+      "height": 480
+    },
+    "source_record": 19,
+    "source_dimension": "moving_count",
+    "generator": {
+      "preparation_hash": "a6300147b727915459fa75058c947cef22f4e4a08d5323d91a744677ad231b21",
+      "model": "xiangbog/PISCO-14B",
+      "seed": 1,
+      "steps": 50,
+      "pisco_scale": 1.2,
+      "switch_dit_boundary": 0.642,
+      "offload_mode": "disk",
+      "tiled": false,
+      "code": "97e8ffb0d01c7139c39a2480365d5fb773baaa3eae3b16cb9a1d47b1b4c8c236",
+      "generation_hash": "3a0c862375d65abef40e1156ae927bd447360aad25e2372153cb2c4e5cbaa2db",
+      "raw_roi_sha256": "8f11f1f649e137e6175faa23196549902109175bd842c0884fcbc345a3085929"
+    },
+    "sha256": {
+      "video_12406.mp4": "a392c69ddfa2ea772f8a6524225807f336ddbf916a7956adba3bc0a94d32f227",
+      "video.mp4": "e49fe596fbf408c522ae9e212a68d0437366200e9815cc4848e41c25df08ab2b",
+      "adaptive_pisco_spec.json": "3d1c868fb44e9f79c6b5ab50b060dffff988d7150b4d255a70e5068b46aba670",
+      "pisco_roi_raw.mp4": "8f11f1f649e137e6175faa23196549902109175bd842c0884fcbc345a3085929"
+    }
+  }
+}

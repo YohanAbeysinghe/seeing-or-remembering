@@ -1,0 +1,5 @@
+id: allenai/Molmo2-8B
+revision: e28fa28597e5ec5e0cca2201dd8ab33d48bc4a1b
+family: molmo
+architecture: Molmo2ForConditionalGeneration
+weight_bytes: 34646910272

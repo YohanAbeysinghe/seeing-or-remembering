@@ -1,0 +1,5 @@
+methods: [lora, full]
+conditions: [video_eval_qa]
+models: [qwen3.5-9b, internvl3.5-8b, molmo2-8b]
+epochs: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+tasks: [replace_text, add_object, remove_object, recolor_object, change_material]

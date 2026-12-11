@@ -1,0 +1,5 @@
+id: Qwen/Qwen3.5-27B
+revision: 81a287ca484a5e71148f5beb7f367bb5286d70f9
+family: qwen
+architecture: Qwen3_5ForConditionalGeneration
+weight_bytes: 55563022432

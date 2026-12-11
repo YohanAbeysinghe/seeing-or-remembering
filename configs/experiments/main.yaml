@@ -1,0 +1,5 @@
+methods: [lora]
+conditions: [video_eval_qa]
+models: [qwen3.5-9b, qwen3.5-27b, internvl3.5-8b, internvl3.5-14b, internvl3.5-38b, molmo2-8b]
+epochs: [0, 1, 10]
+tasks: [replace_text, add_object, remove_object, recolor_object, change_material, reorder_segments, pad_video, rotate_options]

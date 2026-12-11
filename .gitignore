@@ -1,0 +1,15 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv*/
+build/
+dist/
+data/
+models-cache/
+/models/
+/env/
+/.cache/
+runs/
+slurm-*.out
+/Seeing_or_Remembering*.pdf

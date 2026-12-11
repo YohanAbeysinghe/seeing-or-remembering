@@ -1,0 +1,5 @@
+id: OpenGVLab/InternVL3_5-38B-HF
+revision: 7c830fc25e874f9a861087e3c70587f2b9b555f3
+family: internvl
+architecture: InternVLForConditionalGeneration
+weight_bytes: 76780989224
