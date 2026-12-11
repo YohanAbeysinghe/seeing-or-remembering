@@ -1,5 +1,4 @@
-<h1 align="center">Seeing or Remembering?</h1>
-<p align="center"><strong>Counterfactual Video Edits Reveal the Effects of Data Contamination on Video-LLMs</strong></p>
+<h1 align="center">Seeing or Remembering? Counterfactual Video Edits Reveal the Effects of Data Contamination on Video-LLMs</h1>
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
   <a href="#model-zoo">Model Zoo</a> ·
@@ -9,9 +8,9 @@
 
 When the video changes but the question stays the same, does a model follow the visual evidence or repeat the answer it saw in training? We train on original video–question–answer triples, hold out their edited counterparts, and evaluate both versions before and after training.
 
-![Frames from the original MVBench clip, the archived edit, and the edit rebuilt from saved masks. A second stationary brown object appears on the left in both edits.](examples/object_addition/timeline.jpg)
+![The same speaker wears a grey sweater in the original video and a blue sweater in the edited video. The model’s answers are shown before and after fine-tuning.](docs/figures/sweater-recoloring.png)
 
-**“How many brown objects are stationary?”** In this MVBench example, adding one object changes the correct answer from **one (D)** to **two (C)**. The bottom row shows the edit you can rebuild below.
+**Figure 1.** Before training on the original clip, the model answers “grey” for the original sweater and “blue” for the edit. After training on the original clip and its question–answer pair, it answers “grey” for both.
 
 ## Quick start
 
@@ -28,6 +27,8 @@ export HF_HOME="$COVE_ROOT/models"
 Use a separate environment with `python -m pip install -e '.[molmo,test]'` for Molmo2, which uses a different Transformers version. Run the tests with `python -m pytest -q`. For CPU-only compositing and scoring, `python -m pip install -e .` is sufficient. Under `$COVE_ROOT`, clips go in `data/`, release weights in `models/`, and checkpoints and predictions in `runs/`.
 
 ### Build the edited clip
+
+In the MVBench example, adding one stationary brown object changes the answer from **one (D)** to **two (C)**. [Compare the original clip, archived edit, and rebuilt edit](examples/object_addition/timeline.jpg).
 
 You need the MVBench source `video_12406.mp4` and the archived PISCO run for `q0019_video_12406`. The repository includes the [QA and edit specification](examples/object_addition/q0019_video_12406.json). Set `SOURCE_MP4` to the source file and `PISCO_RUN` to the directory containing `adaptive_pisco_spec.json`, `pisco_roi_raw.mp4`, `conditioning/full_clean.mp4`, and `masking/dynamic_masks/`.
 
@@ -80,6 +81,10 @@ Each model link opens the exact upstream weights used as the epoch-zero baseline
 These allocations ran a four-frame, single-pair LoRA pilot. The paper protocol uses 16 frames. For multi-GPU pilots, use `--shard-model` during training and `--distribute` during prediction. See the [per-device memory measurements and full-tuning allocations](docs/validation.md#training-memory).
 
 ## Paper experiments
+
+![Original and edited frames for five questions about a sign, a beanie, blue cubes, red cups, and a plant pot. Yellow boxes mark the edited regions.](docs/figures/semantic-edits.png)
+
+**Figure 4.** Each row pairs the original frames on the left with an edit on the right. Reading down the figure, the edits replace text, recolor an object, add an object, remove an object, and change a material. The center column shows how each edit changes the correct answer.
 
 Use `cove experiment main` to train on original clips and evaluate both versions at epochs 0, 1, and 10. Use `exposure` for the Qwen exposure ablations and `tuning` for the LoRA and full-tuning comparison. Each invocation runs one model and one task cohort. The [reproduction guide](docs/reproduction.md#training-and-inference) lists the commands, required assets, and available evidence for each experiment.
 
