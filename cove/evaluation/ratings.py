@@ -2,8 +2,7 @@ import csv
 import json
 from collections import Counter
 
-from cove.data import records
-
+from cove.data import index_pairs, records
 
 TASKS = {
     "Object removal": "remove_object",
@@ -16,7 +15,7 @@ CRITERIA = ("Answer changed", "Frame-consistent", "Artifact-free")
 
 
 def ratings(args):
-    cohort = {row["id"]: row for row in records(args.cohort)} if args.cohort else None
+    cohort = index_pairs(records(args.cohort)) if args.cohort else None
     counts = {task: Counter() for task in TASKS.values()}
     text_datasets = Counter()
     seen = set()
@@ -34,9 +33,12 @@ def ratings(args):
             dataset = row["Dataset"]
             pair_reviewers = {row["R1 ID"].strip(), row["R2 ID"].strip()}
             if key in seen or len(pair_reviewers) != 2 or "" in pair_reviewers:
-                raise ValueError(f"{key}: expected one pair with two distinct reviewers")
+                raise ValueError(
+                    f"{key}: expected one pair with two distinct reviewers"
+                )
             if cohort is not None and (
-                key not in cohort or (cohort[key]["task"], cohort[key]["dataset"]) != (task, dataset)
+                key not in cohort
+                or (cohort[key]["task"], cohort[key]["dataset"]) != (task, dataset)
             ):
                 raise ValueError(f"{key}: rating does not match the paired cohort")
             seen.add(key)
@@ -63,7 +65,8 @@ def ratings(args):
         },
         "reviewers": len(reviewers),
         "study_counts_match": (
-            len(reviewers) == 12 and all(c["pairs"] == 20 for c in counts.values())
+            len(reviewers) == 12
+            and all(c["pairs"] == 20 for c in counts.values())
             and text_datasets == {"ViTeX-Bench": 10, "NewsVideoQA": 10}
         ),
         "verified_against_cohort": cohort is not None,

@@ -2,8 +2,10 @@ import hashlib
 import json
 import math
 import os
+import sys
 import unicodedata
 from collections import defaultdict
+from functools import cache
 from importlib.resources import files
 from pathlib import Path
 
@@ -32,14 +34,47 @@ def file_hash(path):
 
 
 def records(path):
-    with Path(path).open() as stream:
+    with Path(path).open(encoding="utf-8") as stream:
         return [json.loads(line) for line in stream if line.strip()]
+
+
+def index_pairs(rows):
+    """Preserve manifest order and reject ambiguous joins on pair IDs."""
+    pairs = {}
+    for row in rows:
+        key = row.get("id")
+        if type(key) not in (str, int) or not str(key).strip():
+            raise ValueError("Each pair needs a nonempty ID")
+        if key in pairs:
+            raise ValueError(f"Duplicate pair ID {key}")
+        pairs[key] = row
+    if not pairs:
+        raise ValueError("Empty paired cohort")
+    return pairs
 
 
 def normalize(value):
     return " ".join(
         unicodedata.normalize("NFKC", str(value)).casefold().strip().split()
     )
+
+
+def valid_interval(interval):
+    """Accept two finite timestamps in increasing order, in seconds."""
+    return (
+        isinstance(interval, list)
+        and len(interval) == 2
+        and all(type(t) in (int, float) for t in interval)
+        and 0 <= interval[0] < interval[1] <= sys.float_info.max
+    )
+
+
+def _intervals(answer):
+    if valid_interval(answer):
+        return [answer]
+    if isinstance(answer, list) and answer and all(map(valid_interval, answer)):
+        return answer
+    return []
 
 
 def validate_pair(row):
@@ -49,24 +84,33 @@ def validate_pair(row):
             raise ValueError(f"{key}: missing {field}")
     original, edited = row["original"], row["edited"]
     for name, view in (("original", original), ("edited", edited)):
-        if "answer" not in view:
-            raise ValueError(f"{key}: missing {name} answer")
-        question = normalize(view.get("question", row["question"]))
-        if not question or question != normalize(row["question"]):
+        if view.get("answer") is None or not normalize(view["answer"]):
+            raise ValueError(f"{key}: expected a nonempty {name} answer")
+        question = view.get("question", row["question"])
+        if (
+            not isinstance(question, str)
+            or not question.strip()
+            or normalize(question) != normalize(row["question"])
+        ):
             raise ValueError(f"{key}: both videos must use the same question")
         options = view.get("options", row.get("options"))
         if options and (
-            view["answer"] not in options
+            not isinstance(options, list)
+            or not 2 <= len(options) <= 26
+            or view["answer"] not in options
             or len(options) != len(set(map(normalize, options)))
         ):
-            raise ValueError(f"{key}: {name} requires distinct options including its answer")
+            raise ValueError(
+                f"{key}: {name} requires distinct options including its answer"
+            )
     same_answer = normalize(original["answer"]) == normalize(edited["answer"])
     if row["task"] == "rotate_options":
         if edited["clip"] != original["clip"]:
             raise ValueError(f"{key}: rotation must reuse the source clip")
         options = original.get("options", row.get("options"))
         if (
-            not same_answer or not options
+            not same_answer
+            or not options
             or edited.get("options", row.get("options")) != options
         ):
             raise ValueError(
@@ -74,38 +118,40 @@ def validate_pair(row):
             )
     elif row["task"] == "pad_video":
         offset = row["edit"].get("prefix_seconds")
-        a, b = (view["answer"] for view in (original, edited))
-        a = a if a and isinstance(a[0], list) else [a]
-        b = b if b and isinstance(b[0], list) else [b]
+        a, b = (_intervals(view["answer"]) for view in (original, edited))
         if (
-            not isinstance(offset, (int, float)) or not math.isfinite(offset)
-            or offset <= 0 or len(a) != len(b)
+            type(offset) not in (int, float)
+            or not 0 < offset <= sys.float_info.max
+            or not a
+            or len(a) != len(b)
             or any(
-                len(source) != 2 or len(padded) != 2
-                or any(not math.isclose(s + offset, p, abs_tol=1e-8) for s, p in zip(source, padded))
+                not math.isclose(s + offset, p, abs_tol=1e-8)
                 for source, padded in zip(a, b)
+                for s, p in zip(source, padded)
             )
         ):
-            raise ValueError(f"{key}: all grounding intervals must shift by the black prefix duration")
+            raise ValueError(
+                f"{key}: all grounding intervals must shift by the black prefix duration"
+            )
     elif same_answer:
         raise ValueError(f"{key}: the edit must change the correct answer")
 
 
 def load_pairs(path, root):
-    rows = records(path)
-    seen = set()
+    @cache
+    def resolve_clip(name):
+        clip = (root / "data" / name).resolve(strict=True)
+        if not clip.is_file():
+            raise ValueError(f"Expected a video file at {clip}")
+        return clip, clip.stat().st_size
+
+    rows = index_pairs(records(path))
     sources = defaultdict(set)
     changed = defaultdict(set)
-    for row in rows:
-        key = row["id"]
-        if key in seen:
-            raise ValueError(f"Duplicate pair ID {key}")
-        seen.add(key)
+    for row in rows.values():
         validate_pair(row)
         for version in ("original", "edited"):
-            view = row[version]
-            clip = (root / "data" / view["clip"]).resolve(strict=True)
-            size = clip.stat().st_size
+            clip, size = resolve_clip(row[version]["clip"])
             if version == "original":
                 sources[size].add(clip)
             elif row["task"] != "rotate_options":
@@ -118,9 +164,7 @@ def load_pairs(path, root):
             raise ValueError(
                 "An edited asset appears among the original training paths"
             )
-    if not rows:
-        raise ValueError("Empty paired cohort")
-    return rows
+    return list(rows.values())
 
 
 def prompt(question, options=None, task=None):

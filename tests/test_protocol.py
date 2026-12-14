@@ -117,12 +117,36 @@ def test_rotation_requires_every_answer():
     assert summarize(rows)["edited"]["table2"]["rotate_options"]["correct"] == 0
     with pytest.raises(ValueError, match="rotations"):
         summarize(rows[:-1])
+    with pytest.raises(ValueError, match="rotations"):
+        summarize([rows[0], dict(rows[1], options=["one"])])
+    assert summarize(rows) == summarize(list(reversed(rows)))
+
+
+@pytest.mark.parametrize(
+    "interval", [[2, 1], [1, 1], [False, True], [-1, 2], [0, float("inf")], [1], []]
+)
+def test_grounding_rejects_invalid_spans_in_predictions_and_labels(interval):
+    assert not is_correct({"task": "pad_video", "raw": json.dumps(interval)}, [[0, 1]])
+    pair = {
+        "id": "grounding",
+        "dataset": "NExT-GQA",
+        "task": "pad_video",
+        "question": "When?",
+        "edit": {"prefix_seconds": 1},
+        "original": {"clip": "a.mp4", "answer": interval},
+        "edited": {"clip": "b.mp4", "answer": [t + 1 for t in interval]},
+    }
+    with pytest.raises(ValueError, match="grounding intervals"):
+        validate_pair(pair)
 
 
 def test_pair_enforces_question_answer_and_grounding_shift():
     pair = {
-        "id": "test", "dataset": "MVBench", "task": "add_object",
-        "question": "How many?", "edit": {},
+        "id": "test",
+        "dataset": "MVBench",
+        "task": "add_object",
+        "question": "How many?",
+        "edit": {},
         "original": {"clip": "source.mp4", "answer": "ONE"},
         "edited": {"clip": "edit.mp4", "answer": "two", "question": "What color?"},
     }
@@ -142,7 +166,9 @@ def test_pair_enforces_question_answer_and_grounding_shift():
 
 def test_video_only_excludes_normalized_qa_from_other_cohorts(tmp_path):
     pair = {
-        "id": "source", "question": "How many?", "task": "add_object",
+        "id": "source",
+        "question": "How many?",
+        "task": "add_object",
         "original": {"clip": "source.mp4", "answer": "one"},
         "edited": {"clip": "edit.mp4", "answer": "two"},
     }
@@ -151,9 +177,15 @@ def test_video_only_excludes_normalized_qa_from_other_cohorts(tmp_path):
         "original": {"answer": "gold foil"},
         "edited": {"answer": "silver foil"},
     }
-    alternatives = {"source": {
-        "source": "separate manifest", "original_clip": "source.mp4",
-        "question": " What material? ", "answer": "Silver  foil",
-    }}
+    alternatives = {
+        "source": {
+            "source": "separate manifest",
+            "original_clip": "source.mp4",
+            "question": " What material? ",
+            "answer": "Silver  foil",
+        }
+    }
     with pytest.raises(ValueError, match="overlaps"):
-        training_examples([pair], tmp_path, "video_other_qa", alternatives, [pair, other])
+        training_examples(
+            [pair], tmp_path, "video_other_qa", alternatives, [pair, other]
+        )

@@ -1,8 +1,7 @@
 import json
-import math
 import re
 
-from cove.data import normalize
+from cove.data import normalize, valid_interval
 
 
 def parse_answer(row):
@@ -10,18 +9,16 @@ def parse_answer(row):
     if row["task"] == "pad_video":
         try:
             pair = json.loads(text)
-            if (
-                len(pair) == 2
-                and all(isinstance(x, (int, float)) and math.isfinite(x) for x in pair)
-                and 0 <= pair[0] < pair[1]
-            ):
+            if valid_interval(pair):
                 return pair
         except (ValueError, TypeError):
             pass
         return None
     options = row.get("options")
     if options:
-        letter = re.fullmatch(r"(?:answer\s*:\s*)?\(?([a-z])\)?[.\s]*", text, re.I)
+        letter = re.fullmatch(
+            r"(?:answer\s*:\s*)?\(?([a-z])\)?[.\s]*", text, re.IGNORECASE | re.ASCII
+        )
         if letter:
             i = ord(letter[1].upper()) - 65
             if i < len(options):

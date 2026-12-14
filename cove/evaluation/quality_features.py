@@ -22,7 +22,10 @@ def dino_distance(source_keys, edited_keys):
     if source_keys.shape != edited_keys.shape or source_keys.ndim != 3:
         raise ValueError("Expected corresponding [frames, patches, channels] DINO keys")
     source, edited = normalized(source_keys), normalized(edited_keys)
-    gram = lambda features: features @ features.transpose(0, 2, 1)
+
+    def gram(features):
+        return features @ features.transpose(0, 2, 1)
+
     return np.sqrt(np.mean((gram(source) - gram(edited)) ** 2, axis=(1, 2))).mean()
 
 
