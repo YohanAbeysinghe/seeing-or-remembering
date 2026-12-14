@@ -1,0 +1,7 @@
+include requirements/cpu.txt
+include docs/reproduction.md
+include docs/figures/scene-text.svg
+include docs/results/table2.csv docs/results/table3.csv
+include examples/object_addition/q0019_video_12406.json
+recursive-include scripts *.py *.sh
+recursive-include tests *.py

@@ -1,0 +1,9 @@
+condition,model,epoch,original_percent,edited_percent
+release,qwen3.5-9b,0,73.3,66.8
+release,qwen3.5-27b,0,75.9,70.4
+video_other_qa,qwen3.5-9b,10,78.4,66.4
+video_other_qa,qwen3.5-27b,10,81.4,70.5
+qa_only,qwen3.5-9b,10,91.9,53.4
+qa_only,qwen3.5-27b,10,98.1,57.5
+video_eval_qa,qwen3.5-9b,10,98.9,54.0
+video_eval_qa,qwen3.5-27b,10,98.5,53.6

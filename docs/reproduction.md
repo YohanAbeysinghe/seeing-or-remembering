@@ -1,20 +1,95 @@
 # Reproducing the experiments
 
+[Setup](#setup) · [GPU pilot](#gpu-pilot) · [Cohorts](#data-and-edits) · [Editing models](#editing-models) · [Training](#training-and-inference) · [Scoring](#scoring-and-provenance) · [Verification](#verification)
+
+## Release contents
+
+Choose a workflow by the inputs you have. The [reported Table 2](results/table2.csv) and [Table 3](results/table3.csv) percentages provide reference values for comparisons.
+
+| Workflow | Inputs | Output |
+|---|---|---|
+| [CPU demo](../README.md#quick-start) | Synthetic video generated locally | Two MP4s, edit specification, paired manifest, predictions and scores |
+| [GPU pilot](#gpu-pilot) | One pair and a pinned base model | One training update and a before/after comparison |
+| [Paper experiments](#training-and-inference) | Source clips, selected pair IDs and labels, corresponding edits and pinned model | Checkpoints and per-example predictions for the selected epochs |
+| [Rescoring](#scoring-and-provenance) | Paired manifest and per-example predictions for each checkpoint | Original and edited scores, changes from release and answer repetitions |
+| [Edit quality](#edit-quality) | Raw outputs or saved measurements for each editor | Table 4 metrics by editor and task |
+
+## Setup
+
+Use Bash and Python 3.11 from the repository root. The [quick start](../README.md#quick-start) creates a virtual environment and installs the base package. Set `COVE_ROOT` to persistent storage shared by all workers. The global `cove --root PATH` option overrides it for a single command.
+
+```bash
+export COVE_ROOT="${COVE_ROOT:-$HOME/cove-assets}"
+```
+
+| Directory under `$COVE_ROOT` | Contents |
+|---|---|
+| `data/` | Clips, edit specifications and paired JSONL manifests |
+| `models/` | Hugging Face snapshots pinned in [model configs](../configs/models) |
+| `runs/<run>/` | Training settings, checkpoints and predictions |
+
+For Qwen3.5 and InternVL3.5, use `python -m pip install -e '.[train]'` with CUDA-compatible PyTorch. For Molmo2, use a separate environment with `python -m pip install -e '.[molmo]'`. The two extras pin their respective Transformers and PEFT versions. Run `cove download --model MODEL_ID` once per checkpoint on a networked machine before using `--offline`.
+
+## GPU pilot
+
+The [pilot protocol](../configs/experiments/pilot.yaml) samples four frames. This example trains one Qwen3.5-9B LoRA update on the original clip. Use the training environment from [Setup](#setup). To reuse the CPU demo in the same shell, keep its `pairs` variable.
+
+```bash
+pairs="${pairs:-$(cove demo)}"
+model=qwen3.5-9b
+run="qwen9-pilot-$(date +%Y%m%d-%H%M%S)"
+out="$COVE_ROOT/runs/$run"
+cove check --pairs "$pairs"
+cove download --model "$model"
+cove train --model "$model" --method lora --protocol pilot --offline \
+    --pairs "$pairs" --run "$run"
+
+for ckpt in release "$out/checkpoint-1"; do
+    cove predict --model "$model" --protocol pilot --offline --pairs "$pairs" \
+        --checkpoint "$ckpt" --output "$out/$(basename "$ckpt").jsonl"
+done
+cove tables "$out/release.jsonl" "$out/checkpoint-1.jsonl" \
+    --cohort "$pairs" > "$out/comparison.json"
+python scripts/check_training.py --root "$COVE_ROOT" --pairs "$pairs" "$run"
+```
+
+The audit compares saved tensors against the initial weights and validates the reloaded predictions. For a multi-GPU pilot, use `--shard-model` on `train` and `--distribute` on `predict`.
+
+### Slurm
+
+To run the same pilot through Slurm, submit from the activated environment after caching the model. Use the [Model Zoo](../README.md#model-zoo) allocation for your model. For multi-GPU pilots, also export `COVE_SHARD_MODEL=1`.
+
+```bash
+export COVE_PAIRS="$pairs"
+sbatch --gres=gpu:1 scripts/slurm/pilot.sh "$model" "pilot-$(date +%s)" lora
+```
+
 ## Data and edits
 
-Give each QA pair a unique `id` across the manifest, even when several questions share a clip. Each row records its dataset, task, question, edit settings, and the clip and expected answer for each version. The table lists the paper’s QA cohorts. Edit-quality metrics use raw editor outputs. [Example record](../examples/object_addition/q0019_video_12406.json)
+Each line of a paired manifest describes one question. Use a unique `id`, `dataset`, `task`, `question`, `edit`, and two views named `original` and `edited`. Each view contains a `clip` and its `answer`. Relative clips resolve under `$COVE_ROOT/data/`. For multiple choice, store the answer text and ordered `options`. CoVE maps the answer to the corresponding letter at training time. The [counting example](../examples/object_addition/q0019_video_12406.json) shows a complete record.
 
-| Intervention | Paper cohort | Entry point and available inputs |
+Use the selected pair IDs and option order from the evaluation manifest for each paper cohort. The five semantic interventions cover 1,609 pairs. Segment reordering brings the answer-changing set to 1,897.
+
+| Intervention | Evaluated examples | Preparation |
 |---|---:|---|
-| ViTeX text replacement (§3, E.1) | 157 QA pairs | `cove prepare vitex` verifies source hashes and labels. The editor localizes text with the supplied mask and contrast, scores anchor candidates with OCR, and propagates the selected patch. |
-| NewsVideoQA text replacement (§3, C.3) | 844 QA pairs | `cove prepare news-raw` builds the 75-example raw manifest used for the OCR audit. `python -m cove.editing.news_propagate` interpolates between consecutive valid OCR samples on the source timeline. Use `--output-fps` to export only the OCR-sampled frames. The exposure experiment requires the separate 844-pair manifest. |
-| Object removal and recoloring (§3, E.1) | 144 and 185 QA pairs | `cove edit` uses the recovered background for removal and composites edited foreground layers for recoloring. Saved layers are available for individual examples. The final retained-ID mappings are missing. |
-| MVBench addition and rotation (§3, §4.1) | 179 QA pairs each | `cove add-object` rebuilds the archived counting edit. For rotation, `cove edit` keeps the original clip and semantic answer and varies the option order. The release includes the counting example’s spec. Reproducing either full cohort requires its selected IDs. |
-| FiVE material change (§3, E.1) | 100 QA pairs | `cove prepare five` joins material edits and QA, then shuffles options per pair with seed 42. Use an existing enrolled manifest to preserve its option order. |
-| TempCompass segment reordering (§4.1) | 288 QA pairs | `cove edit` reorders annotated segments and uses the answer for that order. The smoke/fire example has boundaries and labels. The full accepted set is missing. |
-| NExT-GQA grounding (§4.1) | 5,553 queries, 990 videos | `cove prepare nextgqa` prepends a 5% black prefix and shifts the reference intervals by its encoded duration. All 5,553 queries were checked. |
+| Scene text · ViTeX-Bench | 157 | `cove prepare vitex` verifies source hashes and labels against saved edits. The editor scores anchor candidates with OCR and propagates the selected patch. |
+| Scene text · NewsVideoQA | 844 | Use the 844 selected pairs for exposure. For the separate 75-example OCR audit, `cove prepare news-raw` joins sample annotations and saved edits. |
+| Object removal · CoVE | 144 | `cove edit` uses the recovered background for the selected object and time window. |
+| Object recoloring · CoVE | 185 | `cove edit` composites edited foreground layers onto the recovered background. |
+| Object addition · MVBench | 179 | `cove add-object` composites a generated insertion with the source video and saved masks. |
+| Material change · FiVE | 100 | `cove prepare five` pairs material edits with the corresponding QA and shuffles options per pair with seed 42. |
+| Segment reordering · TempCompass | 288 | `cove edit` reorders annotated segments and selects the answer for the resulting sequence. |
+| Option rotation · MVBench | 179 | `cove edit` keeps the source clip and semantic label. Inference cycles through every option order. |
+| Grounding · NExT-GQA | 5,553 queries on 990 videos | `cove prepare nextgqa` prepends 5% black frames and shifts every reference interval by the encoded prefix duration. |
 
-Point the variables below to the dataset and saved-edit directories. ViTeX reads `metadata.jsonl` and NewsVideoQA reads per-sample directories. FiVE needs `five_material_config.json`, `edit_prompt/`, `sequences/`, and `output/`. For NExT-GQA, run `python -m pip install -e '.[grounding]'` and put the test parquet alongside `nextgqa_videos/`.
+### Prepare manifests
+
+Each command writes `$COVE_ROOT/data/<dataset>.jsonl` and checks the cohort size. Run the command for the dataset you are preparing.
+
+- Set `VITEX_EVAL` to the directory with `metadata.jsonl` and `VITEX_EDITS` to the saved per-ID edits.
+- Set `NEWS_SAMPLES` and `NEWS_EDITS` to the per-sample source and edit directories. `python -m cove.editing.news_propagate` interpolates between consecutive OCR samples on the source timeline. Use `--output-fps` for OCR-sampled frames.
+- Set `FIVE_ROOT` to the directory with `five_material_config.json`, `edit_prompt/`, `sequences/` and `output/`.
+- For grounding, install `python -m pip install -e '.[grounding]'` and set `NEXTGQA_SOURCE` to the directory with `test-00000-of-00001.parquet` and `nextgqa_videos/`.
 
 ```bash
 cove prepare vitex --source "$VITEX_EVAL" --edits "$VITEX_EDITS"
@@ -23,30 +98,124 @@ cove prepare five --source "$FIVE_ROOT"
 cove prepare nextgqa --source "$NEXTGQA_SOURCE"
 ```
 
-Install the `editing` extra for native-timeline rendering. Use an environment with SAM 3.1 and set `SAM3_CHECKPOINT` to `sam3.1_multiplex.pt`. Set `SAM3_REPO` or `PISCO_REPO` if you use local checkouts instead of installed packages. PISCO also needs PISCO-14B and Depth Anything V2. Use `prepare --original` or `finalize --original` to point a saved plan or spec to a relocated source clip. [SAM 3.1](https://github.com/facebookresearch/sam3)
+To replay the CPU edit from its specification, use the `pairs` path from the quick start. The output directory is relative to `data/`.
 
-For the addition ablations, use separate output directories. `finalize --without segmentation` uses the planned masks for the generated object, `finalize --without flow` disables optical-flow refinement, and `prepare --depth-backend none` uses neutral depth conditioning and disables depth protection. For text generation set `ANYTEXT2_ROOT` and supply the model weights and font. For layer generation, `edit.generate=true` uses `COVE_LAYER_REPO`, `COVE_LOCATE_PYTHON`, `COVE_OMNI_PYTHON`, `COVE_CASPER_BASE`, `COVE_CASPER_TRANSFORMER` and, for appearance changes, `COVE_QWEN_EDIT_PYTHON`.
+```bash
+spec="$(dirname "$pairs")/../spec.json"
+replay=$(cove edit --spec "$spec" --output "replay-$(date +%s)")
+cove check --pairs "$replay"
+```
+
+### Source media
+
+Obtain the source videos under each dataset's terms. [Video-MME-v2](https://github.com/MME-Benchmarks/Video-MME-v2#-dataset) requires prior approval for redistribution and identifies the video owners as the copyright holders. The [ViTeX datasheet](https://huggingface.co/datasets/ViTeX-Bench/ViTeX-Dataset/blob/main/DATASHEET.md#6-distribution) describes its annotation and derivative licenses and the upstream terms governing source frames.
+
+### Annotation provenance
+
+Gemini proposed targets, visibility windows and multiple-choice questions for removal and recoloring. Qwen3.5 proposed the source object, reference and placement for addition (paper §3.2). The workflows read prepared annotations locally and run without Gemini credentials.
+
+### Archived object-addition example
+
+Set `SOURCE_MP4` to `clevrer/video_validation/video_12406.mp4` from the [MVBench CLEVRER archive](https://huggingface.co/datasets/OpenGVLab/MVBench/blob/main/video/clevrer.zip). Set `PISCO_RUN` to the corresponding saved run with `adaptive_pisco_spec.json`, `pisco_roi_raw.mp4`, `conditioning/full_clean.mp4` and `masking/dynamic_masks/`. The [specification](../examples/object_addition/q0019_video_12406.json) records the checksums and labels. The insertion changes the count of stationary brown objects from one to two.
+
+```bash
+python -m pip install -e '.[editing]'
+cove add-object --spec examples/object_addition/q0019_video_12406.json \
+    --original "$SOURCE_MP4" --saved-run "$PISCO_RUN" --mode composite
+```
+
+### Editing models
+
+| Model | Role in CoVE | Checkpoint or setup |
+|---|---|---|
+| LocateAnything-3B | Finds the target box in a reference frame for removal or appearance edits. | `COVE_LOCATE_PYTHON` selects the grounding environment. [LocateAnything-3B](https://huggingface.co/nvidia/LocateAnything-3B) |
+| SAM 3.1 | Segments the target and propagates masks across frames, including insertion-mask refinement. | Set `SAM3_CHECKPOINT` to `sam3.1_multiplex.pt`. Set `SAM3_REPO` for a local checkout. [SAM 3.1](https://github.com/facebookresearch/sam3/blob/main/RELEASE_SAM3p1.md) |
+| Casper and Generative Omnimatte | Recover the background and separate foreground layers for removal, recoloring, and material edits. | Supply the base model and transformer weights through `COVE_CASPER_BASE` and `COVE_CASPER_TRANSFORMER`. [Generative Omnimatte](https://github.com/gen-omnimatte/gen-omnimatte-public) |
+| Qwen-Image-Edit | Changes foreground color or material and propagates the reference appearance across frames. | `COVE_QWEN_EDIT_PYTHON` selects the editing environment. [Qwen-Image-Edit](https://huggingface.co/Qwen/Qwen-Image-Edit) |
+| Depth Anything V2 Small | Estimates depth for PISCO conditioning and occlusion-aware compositing. | Default `--depth-model` is `depth-anything/Depth-Anything-V2-Small-hf`. [Depth Anything V2 Small](https://huggingface.co/depth-anything/Depth-Anything-V2-Small-hf) |
+| PISCO-14B | Generates the insertion within a region of interest. | `xiangbog/PISCO-14B`. Set `PISCO_REPO` for a local checkout. [PISCO-14B](https://huggingface.co/xiangbog/PISCO-14B) |
+| AnyText2 | Replaces scene text in the selected anchor crop. | Set `ANYTEXT2_ROOT` to the checkout with `models/anytext_v2.0.ckpt`, CLIP weights, and the required font. [AnyText2](https://github.com/tyxsspa/AnyText2) |
+| PaddleOCR | Reads scene text and supplies phrase boxes for NewsVideoQA patch transfer. | The OCR audit can use saved readings or a caller-supplied recognition checkpoint. [PaddleOCR recognizer](https://www.paddleocr.ai/v3.3.1/en/version3.x/module_usage/text_recognition.html) |
+
+Install the `editing` extra for native-timeline rendering. PISCO’s `prepare --original` and `finalize --original` point a saved plan or spec to a relocated source clip. For the addition ablations, use separate output directories. `finalize --without segmentation` uses the planned masks for the generated object, `finalize --without flow` disables optical-flow refinement, and `prepare --depth-backend none` uses neutral depth conditioning and disables depth protection.
+
+For layer generation, `edit.generate=true` invokes the scripts in `COVE_LAYER_REPO`. Set `COVE_OMNI_PYTHON` for the Casper and Omnimatte environment, plus the grounding and editing settings in the table.
 
 FiVE layer generation can use source-aligned `edit.tracking_masks` and `edit.edited_reference`. The layer compositor follows Video-Contamination revision `63812019e5f074e118c6db4a4274e319550c4c0c`. [Editor configuration](../cove/editing/generate.py)
 
 ## Training and inference
 
-Set `PAIRS` to one task’s QA-selected manifest. For main and tuning runs on text replacement, combine the 157 ViTeX and 844 NewsVideoQA pairs. For the exposure ablations, run each dataset separately. Cache each model with `cove download --model MODEL_ID` before running offline. The examples use the revisions in the [Model Zoo](../README.md#model-zoo).
+Start with the [training environment](#setup) and the manifest for one task. The example uses the prepared FiVE cohort. `cove check` verifies pair IDs, labels, clip paths and separation of original and edited videos. It prints counts and the manifest SHA-256 digest.
 
 ```bash
-cove experiment main --model qwen3.5-9b --pairs "$PAIRS" --run qwen9-main --offline
-cove experiment exposure --model qwen3.5-9b --condition qa_only --pairs "$PAIRS" --run qwen9-qa --offline
-cove experiment exposure --model qwen3.5-27b --condition video_other_qa \
-    --pairs "$PAIRS" --alternatives "$QA_POOL" --evaluation-cohort "$ALL_EVAL_QA" \
-    --run qwen27-other-qa --offline
-cove experiment tuning --model internvl3.5-8b --method full --pairs "$PAIRS" --run i8-full --offline
+model=qwen3.5-9b
+PAIRS="$COVE_ROOT/data/five.jsonl"
+cove check --pairs "$PAIRS"
+cove download --model "$model"
 ```
 
-The main experiment trains LoRA adapters on the original clips and QA. It evaluates both versions at epochs 0 (base checkpoint), 1, and 10. For the Qwen exposure ablations, `qa_only` omits video during training and `video_other_qa` uses different QA on the same clips. Set `QA_POOL` to a JSONL file with one alternative per selected pair, drawn from a pool excluding evaluation QA. Each row has `id`, `original_clip`, `question`, `answer`, `source`, and optional `options`. Set `ALL_EVAL_QA` to a single paired JSONL covering all seven task–dataset groups so the training command can check alternative QA for overlap. All conditions use video and question at evaluation.
+### Main experiment
 
-The paper protocol uses 16 frames, BF16, four data-parallel workers, and an effective batch of 16. LoRA trains language attention projections with rank 16, alpha 32, dropout 0.05, and learning rate 1e-4. Full tuning updates all weights at 1e-5. The implementation applies the three-model comparison’s adapter settings to the other sizes. Decoding is greedy up to 32 tokens. [Protocol configs](../configs/experiments)
+Run one job per model and task. For scene-text replacement, concatenate the 157 ViTeX and 844 NewsVideoQA exposure records into one 1,001-pair manifest. The [main experiment](../configs/experiments/main.yaml) trains on original clips with evaluation QA. It evaluates both versions at release and after 1 and 10 epochs.
 
-By default, `cove experiment` launches four workers, each with a full model replica. To split one model across two or more GPUs on a single node, pass `--shard-model`. Standalone sharded prediction uses `cove predict --distribute`. To resume training, reuse the run name, inputs, and training settings with `--resume`. Checkpoints saved with `--weights-only` omit optimizer state.
+```bash
+run=qwen9-five-main
+cove experiment main --model "$model" --pairs "$PAIRS" --run "$run" --offline
+out="$COVE_ROOT/runs/$run"
+cove tables "$out"/epoch-{0,1,10}.jsonl --cohort "$PAIRS" > "$out/tables.json"
+```
+
+### Exposure ablations
+
+For [Table 3](../configs/experiments/exposure.yaml), train each Qwen size on one task–dataset group at a time. Run ViTeX and NewsVideoQA separately. All conditions use video and question at evaluation.
+
+| `--condition` | Training input |
+|---|---|
+| `video_eval_qa` | Original video and evaluation QA |
+| `qa_only` | Evaluation QA alone |
+| `video_other_qa` | Original video with alternative QA |
+
+For `video_other_qa`, set `QA_POOL` to a JSONL file mapping each selected `id` to `original_clip`, `question`, `answer`, `source` and optional `options`. Set `ALL_EVAL_QA` to the combined manifest for the seven answer-changing task–dataset groups. CoVE checks alternative QA for overlap with both views of every evaluation pair.
+
+```bash
+for condition in video_eval_qa qa_only; do
+    cove experiment exposure --model "$model" --condition "$condition" \
+        --pairs "$PAIRS" --run "qwen9-five-$condition" --offline
+done
+cove experiment exposure --model "$model" --condition video_other_qa \
+    --pairs "$PAIRS" --alternatives "$QA_POOL" --evaluation-cohort "$ALL_EVAL_QA" \
+    --run qwen9-five-video_other_qa --offline
+```
+
+### LoRA and full fine-tuning
+
+The [tuning comparison](../configs/experiments/tuning.yaml) covers Qwen3.5-9B, InternVL3.5-8B and Molmo2-8B. Use one manifest per semantic edit, pooling the two scene-text datasets. Evaluate each epoch from 0 through 10 for both methods.
+
+```bash
+for method in lora full; do
+    cove experiment tuning --model "$model" --method "$method" \
+        --pairs "$PAIRS" --run "qwen9-five-tuning-$method" --offline
+done
+```
+
+### Protocol and checkpoints
+
+| Setting | [Paper](../configs/experiments/paper.yaml) | [Pilot](../configs/experiments/pilot.yaml) |
+|---|---:|---:|
+| Epochs | 10 | 1 |
+| Frames per video | 16 | 4 |
+| Pixel cap per sampled frame | 200,704 | 50,176 |
+| Data-parallel workers | 4 | 1 |
+| Gradient accumulation steps | 4 | 1 |
+| Effective batch size | 16 | 1 |
+| Warmup fraction | 0.03 | 0 |
+| Seed | 42 | 42 |
+
+Both protocols use BF16 and AdamW with cosine decay. LoRA targets language attention projections with rank 16, alpha 32, dropout 0.05 and learning rate 1e-4. Full tuning updates all weights at 1e-5. Decoding is greedy with a limit of 32 new tokens. See the [training implementation](../cove/training/train.py) and [input processing](../cove/models/inputs.py).
+
+By default, each worker holds a full model replica. Pass `--shard-model` to split one model across multiple GPUs on a single node. Gradient accumulation scales to preserve the effective batch size. Standalone sharded prediction uses `cove predict --distribute`.
+
+Each run records the model revision, protocol, manifest digest and source hashes in `run.json`. Each `checkpoint-*/cove.json` records the epoch, step, software versions and peak GPU allocation. To resume from the last complete checkpoint, repeat the command with the same run name and inputs plus `--resume`. Use `cove train --weights-only` for inference-only checkpoints.
 
 ## Training memory
 
@@ -61,15 +230,13 @@ Each pilot trained for one BF16 update on four frames from the original counting
 | InternVL3.5-38B | 39,845,888 | 2 × 48 GB · 39.50, 36.45 | — |
 | Molmo2-8B | 10,616,832 | 1 × 48 GB · 17.36 | 3 × 48 GB · 17.60, 23.02, 24.00 |
 
-The 24 GB cards were A5000s and the 48 GB cards were A6000s. For Molmo2-8B LoRA, the 17.36 GiB reading came from the 48 GB run. A separate pilot completed on the 24 GB card listed in the Model Zoo. All nine model–method combinations saved and reloaded updated weights for prediction on both clips. To audit a one-step Slurm pilot, set `RUN` to its run name and `COVE_PAIRS` to its manifest.
-
-```bash
-python scripts/check_training.py --root "$COVE_ROOT" --pairs "$COVE_PAIRS" "$RUN"
-```
+The 24 GB cards were A5000s and the 48 GB cards were A6000s. For Molmo2-8B LoRA, the 17.36 GiB reading came from the 48 GB run. A separate pilot completed on the 24 GB card listed in the Model Zoo. All nine model–method combinations saved and reloaded updated weights for prediction on both clips.
 
 ## Scoring and provenance
 
-`cove tables` scores saved predictions on CPU. Score checkpoints covering the same pair IDs together. Pass the combined manifest with `--cohort` and include each model’s release predictions once per task. A single-task pilot yields task scores. Table 3 and Figure 3 averages are `null` until every required task–dataset group is present. Reproducing the paper’s exposure scores requires the per-example predictions for the published cohorts.
+`cove tables` reads prediction JSONL files on CPU. Pass the paired manifest with `--cohort` to check the IDs, questions, clip paths, labels and option orders. For each model revision and protocol, include release predictions once per pair. Score several conditions together by supplying their trained predictions alongside the common release.
+
+For one task, read `fixed_epochs[].original.table2` and `fixed_epochs[].edited.table2`. For a paper-wide aggregate, combine the corresponding manifests and prediction files across all task groups in that comparison. The percentages in [Table 2](results/table2.csv) and [Table 3](results/table3.csv) are rounded to one decimal place.
 
 | Output | Aggregation |
 |---|---|
@@ -80,6 +247,8 @@ python scripts/check_training.py --root "$COVE_ROOT" --pairs "$COVE_PAIRS" "$RUN
 | Answer repetition · `pooled_repetition` | On answer-changing pairs, count repeats of the original answer and other errors. Net additional errors use the release as baseline. Post-training errors include all errors at that checkpoint. |
 
 Run `cove ratings "$RATINGS_CSV" --cohort "$ALL_EVAL_QA"` on the Table 9 ratings CSV. The header follows the `S2a pair ratings` tab. Supply `--text-ocr "$SAMPLED_OCR"` to `cove tables` for Table 10. The OCR JSONL has `id` and `edited_ocr` for each pair with a sampled-frame reading.
+
+## Edit quality
 
 | Table 4 raw output cohort | Metrics | External baselines alongside Qwen-Image-Edit | Component omissions |
 |---|---|---|---|
@@ -97,3 +266,13 @@ Supply one quality JSONL row per raw clip and editor with `id`, `dataset`, `task
 - `metrics` and `feature_bundle` accept existing clip scores and extractor arrays, including `source_keys/edited_keys`, `object_embeddings/visible`, `source_flow/eligible/edited`, `withheld_middle/interpolated_middle`, and `source/edited/edit_envelope`.
 
 **Table 11.** The [OCR scoring script](../scripts/anchor_audit.py) reproduced all four published anchor counts using the editor’s rendering target. At exact match and normalized edit distance ≤0.20, respectively, ViTeX scored 144/157 and 149/157, and NewsVideoQA scored 73/75 and 75/75. Using the full QA target for the same NewsVideoQA readings gave 64/75 and 65/75.
+
+## Verification
+
+Use the CPU environment from the quick start to run the tests and regenerate the README chart from Table 2. The supervision test also runs when PyTorch is installed.
+
+```bash
+python -m pip install -c requirements/cpu.txt -e '.[editing,test]'
+python -m pytest -q
+python scripts/plot_scene_text.py
+```

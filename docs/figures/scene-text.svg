@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 444" role="img" aria-labelledby="title desc">
+<title id="title">Scene-text accuracy after exposure</title>
+<desc id="desc">Change in percentage points from release to LoRA epoch 10 for six video-language models.</desc>
+<rect width="1040" height="444" rx="14" fill="#f7f9fc"/>
+<g font-family="Arial, DejaVu Sans, sans-serif" font-size="17" fill="#172c41">
+<text x="30" y="40" font-weight="bold" font-size="25">Scene-text replacement</text>
+<text x="30" y="68" fill="#425872">Accuracy change from release to LoRA epoch 10 (percentage points)</text>
+<rect x="745" y="33" width="24" height="12" rx="2" fill="#17648a"/>
+<text x="777" y="46">Original</text>
+<rect x="895" y="33" width="24" height="12" rx="2" fill="#b54a21"/>
+<text x="927" y="46">Edited</text>
+<path d="M260 112 V426" stroke="#dae2ec" stroke-width="1.5"/>
+<text x="260" y="101" fill="#425872" text-anchor="middle">-30</text>
+<path d="M360 112 V426" stroke="#dae2ec" stroke-width="1.5"/>
+<text x="360" y="101" fill="#425872" text-anchor="middle">-20</text>
+<path d="M460 112 V426" stroke="#dae2ec" stroke-width="1.5"/>
+<text x="460" y="101" fill="#425872" text-anchor="middle">-10</text>
+<path d="M560 112 V426" stroke="#8192a4" stroke-width="1.5"/>
+<text x="560" y="101" fill="#425872" text-anchor="middle">0</text>
+<path d="M660 112 V426" stroke="#dae2ec" stroke-width="1.5"/>
+<text x="660" y="101" fill="#425872" text-anchor="middle">+10</text>
+<path d="M760 112 V426" stroke="#dae2ec" stroke-width="1.5"/>
+<text x="760" y="101" fill="#425872" text-anchor="middle">+20</text>
+<path d="M860 112 V426" stroke="#dae2ec" stroke-width="1.5"/>
+<text x="860" y="101" fill="#425872" text-anchor="middle">+30</text>
+<path d="M960 112 V426" stroke="#dae2ec" stroke-width="1.5"/>
+<text x="960" y="101" fill="#425872" text-anchor="middle">+40</text>
+<text x="30" y="144" font-weight="bold">Qwen3.5-9B</text>
+<rect x="560" y="123" width="291" height="12" rx="2" fill="#17648a"/>
+<text x="859" y="135" text-anchor="start" fill="#17648a" font-weight="bold">+29.1</text>
+<rect x="405" y="141" width="155" height="12" rx="2" fill="#b54a21"/>
+<text x="397" y="153" text-anchor="end" fill="#b54a21" font-weight="bold">-15.5</text>
+<text x="30" y="196" font-weight="bold">Qwen3.5-27B</text>
+<rect x="560" y="175" width="262" height="12" rx="2" fill="#17648a"/>
+<text x="830" y="187" text-anchor="start" fill="#17648a" font-weight="bold">+26.2</text>
+<rect x="296" y="193" width="264" height="12" rx="2" fill="#b54a21"/>
+<text x="288" y="205" text-anchor="end" fill="#b54a21" font-weight="bold">-26.4</text>
+<text x="30" y="248" font-weight="bold">InternVL3.5-8B</text>
+<rect x="560" y="227" width="353" height="12" rx="2" fill="#17648a"/>
+<text x="921" y="239" text-anchor="start" fill="#17648a" font-weight="bold">+35.3</text>
+<rect x="560" y="245" width="30" height="12" rx="2" fill="#b54a21"/>
+<text x="598" y="257" text-anchor="start" fill="#b54a21" font-weight="bold">+3.0</text>
+<text x="30" y="300" font-weight="bold">InternVL3.5-14B</text>
+<rect x="560" y="279" width="346" height="12" rx="2" fill="#17648a"/>
+<text x="914" y="291" text-anchor="start" fill="#17648a" font-weight="bold">+34.6</text>
+<rect x="441" y="297" width="119" height="12" rx="2" fill="#b54a21"/>
+<text x="433" y="309" text-anchor="end" fill="#b54a21" font-weight="bold">-11.9</text>
+<text x="30" y="352" font-weight="bold">InternVL3.5-38B</text>
+<rect x="560" y="331" width="301" height="12" rx="2" fill="#17648a"/>
+<text x="869" y="343" text-anchor="start" fill="#17648a" font-weight="bold">+30.1</text>
+<rect x="417" y="349" width="143" height="12" rx="2" fill="#b54a21"/>
+<text x="409" y="361" text-anchor="end" fill="#b54a21" font-weight="bold">-14.3</text>
+<text x="30" y="404" font-weight="bold">Molmo2-8B</text>
+<rect x="560" y="383" width="303" height="12" rx="2" fill="#17648a"/>
+<text x="871" y="395" text-anchor="start" fill="#17648a" font-weight="bold">+30.3</text>
+<rect x="409" y="401" width="151" height="12" rx="2" fill="#b54a21"/>
+<text x="401" y="413" text-anchor="end" fill="#b54a21" font-weight="bold">-15.1</text>
+</g></svg>
