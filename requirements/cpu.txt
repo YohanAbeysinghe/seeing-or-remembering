@@ -1,0 +1,8 @@
+# Tested Python 3.11 constraints for the demo and CPU checks.
+numpy==2.4.6
+opencv-python-headless==4.14.0.94
+Pillow==13.0.0
+PyYAML==6.0.4
+av==18.1.1
+imageio-ffmpeg==0.8.2
+pytest==9.2.0

@@ -12,11 +12,15 @@ from cove.video import decode, encode
 
 
 def edit(args):
-    root = asset_root(args)
-    data = root / "data"
-    row = json.loads(Path(args.spec).read_text())
+    print(apply_edit(asset_root(args), args.spec, args.output))
+
+
+def apply_edit(root, spec, destination):
+    """Render a specification and return its paired manifest under data/."""
+    data = (root / "data").resolve()
+    row = json.loads(Path(spec).read_text())
     task, settings = row["task"], row["edit"]
-    output = (data / args.output).resolve()
+    output = (data / destination).resolve()
     if not output.is_relative_to(data) or output == data:
         raise ValueError("Choose a new directory under data/")
     if output.exists():
@@ -99,4 +103,4 @@ def edit(args):
             validate_pair(row)
         (stage / "pairs.jsonl").write_text(json.dumps(row) + "\n")
         stage.rename(output)
-    print(output / "pairs.jsonl")
+    return output / "pairs.jsonl"

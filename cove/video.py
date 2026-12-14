@@ -96,7 +96,12 @@ def render_native(source, destination, edit):
                 pixels = frame.to_ndarray(format="bgr24")
                 yield round(elapsed / stream.time_base), edit(pixels, float(elapsed))
 
-        encode_lossless(destination, frames(), stream.average_rate or stream.guessed_rate, stream.time_base)
+        encode_lossless(
+            destination,
+            frames(),
+            stream.average_rate or stream.guessed_rate,
+            stream.time_base,
+        )
 
 
 def sample(path, count, pixel_cap):
@@ -107,8 +112,14 @@ def sample(path, count, pixel_cap):
             raise ValueError(f"Invalid video {path}")
         indices = np.rint(np.linspace(0, total - 1, count)).astype(int)
         frames = []
+        previous = -1
         for index in indices:
-            cap.set(cv2.CAP_PROP_POS_FRAMES, int(index))
+            if index == previous:
+                frames.append(frames[-1])
+                continue
+            if index != previous + 1:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, int(index))
+            previous = index
             ok, bgr = cap.read()
             if not ok:
                 raise ValueError(f"Cannot read frame {index} of {path}")
