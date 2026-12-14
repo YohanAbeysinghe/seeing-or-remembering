@@ -1,0 +1,6 @@
+CoVE (Counterfactual Video Editing)
+Copyright 2026 the CoVE contributors
+
+The scene-text localization and patch-transfer modules acknowledge
+adaptations from the ViTeX batch editor. The public ViTeX-Bench project
+is available at https://github.com/taco-group/ViTeX-Bench.
