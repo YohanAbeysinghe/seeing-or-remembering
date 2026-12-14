@@ -1,7 +1,6 @@
 import pytest
 
 torch = pytest.importorskip("torch")
-from cove.models.inputs import prepare
 
 
 class Batch(dict):
@@ -34,6 +33,8 @@ class Processor:
 
 
 def test_same_loss_and_gradient_after_prompt_logits_are_omitted():
+    from cove.models.inputs import prepare
+
     example = {"video": None, "prompt": "Which?", "target": "A"}
     pilot = prepare(Processor(), "internvl", example, {"name": "pilot"}, supervise=True)
     paper = prepare(Processor(), "internvl", example, {"name": "paper"}, supervise=True)

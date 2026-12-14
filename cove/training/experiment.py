@@ -10,6 +10,7 @@ from cove.training.exposure import exposure_data, training_examples
 def experiment(args):
     root = asset_root(args)
     protocol = config("experiments/" + args.experiment)
+    settings = config("experiments/paper")
     for value, key in [
         (args.model, "models"),
         (args.method, "methods"),
@@ -23,7 +24,9 @@ def experiment(args):
     if len({r["task"] for r in rows}) != 1 or rows[0]["task"] not in protocol["tasks"]:
         raise ValueError("Select one task covered by this experiment")
     if args.experiment == "exposure" and len({r["dataset"] for r in rows}) != 1:
-        raise ValueError("Exposure ablations train separately for each task–dataset pair")
+        raise ValueError(
+            "Exposure ablations train separately for each task–dataset pair"
+        )
     _, alternatives, evaluation = exposure_data(args, rows, require_full_cohort=True)
     training_examples(rows, root, args.condition, alternatives, evaluation)
     run = root / "runs" / args.run
@@ -46,7 +49,7 @@ def experiment(args):
             "-m",
             "torch.distributed.run",
             "--standalone",
-            "--nproc-per-node=4",
+            f"--nproc-per-node={settings['workers']}",
             "--module",
             "--",
             "cove.cli",
@@ -79,14 +82,28 @@ def experiment(args):
         epoch = float(info["epoch"])
         if epoch.is_integer():
             checkpoints[int(epoch)] = str(path.parent)
+    revision = config("models/" + args.model)["revision"]
     for epoch in protocol["epochs"]:
+        if epoch not in checkpoints:
+            raise ValueError(
+                f"Expected a completed checkpoint for epoch {epoch} in {run}"
+            )
         output = run / f"epoch-{epoch}.jsonl"
         if args.resume and output.exists():
             from cove.evaluation.paper_tables import scored_rows
 
             previous = records(output)
+            expected = {
+                "checkpoint": checkpoints[epoch],
+                "model": args.model,
+                "revision": revision,
+                "protocol": "paper",
+                "method": args.method if epoch else "release",
+                "condition": args.condition if epoch else "release",
+                "epoch": epoch,
+            }
             if previous and all(
-                r["checkpoint"] == checkpoints[epoch] for r in previous
+                all(r.get(k) == v for k, v in expected.items()) for r in previous
             ):
                 scored_rows(previous, {r["id"]: r for r in rows})
                 continue

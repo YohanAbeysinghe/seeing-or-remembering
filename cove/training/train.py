@@ -1,6 +1,8 @@
 import hashlib
 import json
+import platform
 from contextlib import ExitStack
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from cove.data import asset_root, config, file_hash, load_pairs
@@ -9,8 +11,27 @@ from cove.models.inputs import prepare
 from cove.training.exposure import exposure_data, training_examples
 
 
+def software_versions():
+    packages = {}
+    for name in (
+        "torch",
+        "torchvision",
+        "transformers",
+        "peft",
+        "accelerate",
+        "numpy",
+        "opencv-python-headless",
+    ):
+        try:
+            packages[name] = version(name)
+        except PackageNotFoundError:
+            continue
+    return packages
+
+
 def train(args):
     import fcntl
+
     import torch
     from accelerate import PartialState
     from peft import LoraConfig, get_peft_model
@@ -34,12 +55,20 @@ def train(args):
     if args.weights_only and args.resume:
         raise ValueError("Weights-only checkpoints cannot resume optimizer state")
     rows = load_pairs(args.pairs, root)
+    if args.protocol == "paper" and any(r.get("cohort") == "raw" for r in rows):
+        raise ValueError("Paper training requires QA-selected pairs")
     if len({r["task"] for r in rows}) != 1:
         raise ValueError("Supply one task cohort per training run (Supplement B.3)")
     if args.condition != "video_eval_qa" and spec["family"] != "qwen":
         raise ValueError("Exposure ablations use the two Qwen sizes")
-    if args.protocol == "paper" and args.condition != "video_eval_qa" and len({r["dataset"] for r in rows}) != 1:
-        raise ValueError("Exposure ablations train separately for each task–dataset pair")
+    if (
+        args.protocol == "paper"
+        and args.condition != "video_eval_qa"
+        and len({r["dataset"] for r in rows}) != 1
+    ):
+        raise ValueError(
+            "Exposure ablations train separately for each task–dataset pair"
+        )
     if args.method == "full" and args.model not in {
         "qwen3.5-9b",
         "internvl3.5-8b",
@@ -66,7 +95,7 @@ def train(args):
         "settings": settings,
         "training_format": 1,
         "source_hashes": clips,
-        "pairs_sha256": hashlib.sha256(Path(args.pairs).read_bytes()).hexdigest(),
+        "pairs_sha256": file_hash(Path(args.pairs)),
         "alternatives_sha256": hashlib.sha256(
             json.dumps(pool, sort_keys=True).encode()
         ).hexdigest(),
@@ -147,6 +176,11 @@ def train(args):
             tracked = model.get_parameter(tracked_name)
         before = tracked.detach().flatten()[:65536].float().cpu().clone()
         if state.is_main_process:
+            environment = {
+                "python": platform.python_version(),
+                "cuda": torch.version.cuda,
+                "packages": software_versions(),
+            }
             (run / "parameters.json").write_text(
                 json.dumps(
                     {
@@ -185,6 +219,7 @@ def train(args):
                         json.dumps(
                             {
                                 **signature,
+                                "environment": environment,
                                 "epoch": state.epoch,
                                 "step": state.global_step,
                                 "tracked_max_abs_change": delta,
