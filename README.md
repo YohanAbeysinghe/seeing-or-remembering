@@ -1,6 +1,7 @@
 <h1 align="center">Seeing or Remembering?</h1>
 <p align="center"><strong>Counterfactual Video Edits Reveal the Effects of Data Contamination on Video-LLMs</strong></p>
 <p align="center">
+  <a href="#abstract">Abstract</a> ·
   <a href="#quick-start">CPU demo</a> ·
   <a href="docs/reproduction.md#gpu-pilot">GPU pilot</a> ·
   <a href="#paper-experiments">Paper experiments</a> ·
@@ -8,11 +9,15 @@
   <a href="docs/reproduction.md">Reproduction guide</a>
 </p>
 
-**CoVE** (Counterfactual Video Editing) tests whether a video-language model follows a change in visual evidence. For example, if a grey sweater turns blue, the question stays the same and the answer changes. We fine-tune on the original examples and evaluate each checkpoint on both versions.
+![CoVE changes the speaker’s sweater from grey to blue while keeping the question “What color is his sweater?” the same.](docs/figures/sweater-recoloring.png)
 
-![Change in accuracy after ten LoRA epochs on scene-text questions. All six models improve on the original clips. Five lose accuracy on edited clips.](docs/figures/scene-text.svg)
+**Figure 1.** Before fine-tuning, the model identifies both sweater colors correctly. After fine-tuning on the original clip and its question–answer pair, it answers “Grey” for both clips.
 
-On 1,001 scene-text questions, Qwen3.5-9B improved from **69.1% to 98.2%** on the originals. On the edited clips, accuracy fell from **63.0% to 47.5%**. The chart uses the [reported Table 2 scores](docs/results/table2.csv).
+## Abstract
+
+A video-language model can achieve higher accuracy on benchmark questions previously seen during fine-tuning while becoming less accurate when the visual evidence needed to answer them changes. We study this behavior through controlled benchmark exposure and counterfactual video editing. We introduce CoVE (Counterfactual Video Editing), a set of workflows for modifying answer-critical objects, appearance, and scene text while aiming to preserve unrelated content. We evaluate models before and after fine-tuning on the original video–question–answer examples, using both the originals and edited counterparts.
+
+Across six configurations of Qwen3.5, Molmo2, and InternVL3.5, exposure improves performance on original examples but often reduces it on edited counterparts. After ten epochs of exposure, Qwen3.5-9B’s accuracy increases by 29.1 percentage points on original scene-text examples but decreases by 15.5 percentage points on edited counterparts. For Qwen3.5-9B and Qwen3.5-27B, exposure to evaluation questions and answers without the corresponding videos itself reduces edited accuracy by 13.4 and 12.9 percentage points, respectively. These findings show that better benchmark scores do not necessarily mean better understanding of the video.
 
 ## Quick start
 
@@ -54,6 +59,10 @@ Run each experiment with the [selected question IDs, source clips and edits](doc
 | Table 4 | [Edit quality](docs/reproduction.md#edit-quality) | Raw editor outputs, external baselines and component ablations |
 
 [Training commands](docs/reproduction.md#training-and-inference) · [Scoring rules](docs/reproduction.md#scoring-and-provenance) · [Run the tests](docs/reproduction.md#verification)
+
+![Change in accuracy after ten LoRA epochs on scene-text questions. All six models improve on the original clips. Five lose accuracy on edited clips.](docs/figures/scene-text.svg)
+
+On 1,001 scene-text questions, Qwen3.5-9B improved from **69.1% to 98.2%** on the originals. On the edited clips, accuracy fell from **63.0% to 47.5%**. The chart uses the [reported Table 2 scores](docs/results/table2.csv).
 
 ## Model zoo
 
